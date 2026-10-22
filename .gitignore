@@ -1,0 +1,23 @@
+node_modules
+.tools/
+.next
+out
+build
+.env*
+!.env.example
+data/*.sqlite
+data/*.sqlite-*
+.next-dev*.log
+playwright-*.png
+*.tsbuildinfo
+application-profile.local.json
+
+# Personal data: resumes, generated documents, and local scratch/backups
+data/
+output/
+tmp/
+scripts/resume-variants/
+*.pdf
+*.docx
+/=
+company-additions-research.md

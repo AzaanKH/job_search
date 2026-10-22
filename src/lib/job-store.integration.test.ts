@@ -1,0 +1,402 @@
+import os from "node:os";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { FetchedJob, MonitoredCompany } from "./types";
+
+describe("job store synchronization safety", () => {
+  let store: typeof import("./job-store");
+  let getDb: typeof import("./db").getDb;
+  let company: MonitoredCompany;
+
+  beforeAll(async () => {
+    process.env.JOB_SEARCH_DB_PATH = path.join(os.tmpdir(), `job-search-test-${Date.now()}.sqlite`);
+    process.env.CANDIDATE_PROFILE_SEED_PATH = path.join(os.tmpdir(), "missing-profile.json");
+    ({ getDb } = await import("./db"));
+    store = await import("./job-store");
+    const { id } = store.upsertCompany({
+      company: "Test Company",
+      careersUrl: "https://example.com/careers",
+      atsType: "custom",
+      sourceCompanyKey: "test-company",
+      priority: 1,
+    });
+    company = store.getCompanyForSync(id)!;
+  });
+
+  const complete = { feedComplete: true } as const;
+  const partial = { feedComplete: false } as const;
+
+  it("requires two consecutive complete-feed misses before closing a job", () => {
+    store.storeCompanyJobs(company, [{
+      externalJobId: "job-1",
+      title: "Software Engineer I",
+      location: "Seattle, WA",
+      url: "https://example.com/jobs/1",
+      score: 16,
+      scoreReasons: ["Early-career level"],
+    }], 1_000, complete);
+
+    expect(store.storeCompanyJobs(company, [], 2_000, complete).closed).toBe(0);
+    expect(store.listJobs({ status: "new", limit: 10, offset: 0 }).jobs[0].missingCount).toBe(1);
+    expect(store.storeCompanyJobs(company, [], 3_000, complete).closed).toBe(1);
+    expect(store.listJobs({ status: "closed", limit: 10, offset: 0 }).jobs).toHaveLength(1);
+
+    const verification = getDb()
+      .prepare("SELECT method, result, evidence FROM job_verifications ORDER BY id DESC LIMIT 1")
+      .get() as { method: string; result: string; evidence: string };
+    expect(verification).toMatchObject({ method: "complete_feed", result: "closed" });
+    expect(verification.evidence).toContain("2 consecutive complete");
+  });
+
+  it("never counts misses from a partial feed or search results", () => {
+    const { id } = store.upsertCompany({
+      company: "Partial Co",
+      careersUrl: "https://partial.example.com/careers",
+      atsType: "custom",
+      sourceCompanyKey: "partial-co",
+      priority: 1,
+    });
+    const partialCompany = store.getCompanyForSync(id)!;
+    store.storeCompanyJobs(partialCompany, [job("p-1", "https://partial.example.com/jobs/1")], 1_000, partial);
+    for (const at of [2_000, 3_000, 4_000]) {
+      expect(store.storeCompanyJobs(partialCompany, [], at, partial).closed).toBe(0);
+    }
+    const row = getDb()
+      .prepare("SELECT closed_at, missing_count FROM monitored_jobs WHERE external_job_id = 'p-1'")
+      .get() as { closed_at: number | null; missing_count: number };
+    expect(row).toEqual({ closed_at: null, missing_count: 0 });
+  });
+});
+
+describe("canonical jobs across sources", () => {
+  let store: typeof import("./job-store");
+  let getDb: typeof import("./db").getDb;
+  let ats: MonitoredCompany;
+  let simplify: MonitoredCompany;
+
+  beforeAll(async () => {
+    ({ getDb } = await import("./db"));
+    store = await import("./job-store");
+    ats = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Acme",
+        careersUrl: "https://boards.greenhouse.io/acme",
+        atsType: "greenhouse",
+        sourceCompanyKey: "acme",
+        priority: 1,
+      }).id
+    )!;
+    simplify = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Simplify: test feed",
+        careersUrl: "https://github.com/SimplifyJobs",
+        atsType: "custom",
+        sourceCompanyKey: "simplify-feed-test",
+        priority: 2,
+        active: false,
+      }).id
+    )!;
+  });
+
+  it("produces one recommendation for the same posting from two sources", () => {
+    store.storeCompanyJobs(
+      ats,
+      [{ ...job("1001", "https://boards.greenhouse.io/acme/jobs/1001"), description: "Build backend APIs and distributed services in Go." }],
+      10_000,
+      { feedComplete: true, discoverySource: "greenhouse" }
+    );
+    store.storeCompanyJobs(
+      simplify,
+      [{
+        ...job("simplify-uuid-1", "https://boards.greenhouse.io/acme/jobs/1001?gh_src=simplify"),
+        employer: "Acme Inc.",
+        sourceMetadata: { id: "simplify-uuid-1", company_name: "Acme Inc." },
+      }],
+      11_000,
+      { feedComplete: false, discoverySource: "simplify" }
+    );
+
+    const canonical = getDb()
+      .prepare("SELECT COUNT(DISTINCT canonical_job_id) AS count FROM monitored_jobs WHERE external_job_id IN ('1001', 'simplify-uuid-1')")
+      .get() as { count: number };
+    expect(canonical.count).toBe(1);
+    const recommendations = getDb()
+      .prepare(
+        `SELECT COUNT(*) AS count FROM job_recommendations
+         WHERE canonical_job_id IN (SELECT canonical_job_id FROM monitored_jobs WHERE external_job_id IN ('1001', 'simplify-uuid-1'))
+            OR monitored_job_id IN (SELECT id FROM monitored_jobs WHERE external_job_id IN ('1001', 'simplify-uuid-1'))`
+      )
+      .get() as { count: number };
+    expect(recommendations.count).toBe(1);
+
+    const aggregator = getDb()
+      .prepare("SELECT employer, company, discovery_source, source_metadata_json FROM monitored_jobs WHERE external_job_id = 'simplify-uuid-1'")
+      .get() as Record<string, string>;
+    expect(aggregator.employer).toBe("Acme Inc.");
+    expect(aggregator.company).toBe("Simplify: test feed");
+    expect(aggregator.discovery_source).toBe("simplify");
+    expect(JSON.parse(aggregator.source_metadata_json)).toMatchObject({ company_name: "Acme Inc." });
+  });
+
+  it("keeps distinct requisitions separate", () => {
+    store.storeCompanyJobs(
+      ats,
+      [
+        { ...job("2001", "https://boards.greenhouse.io/acme/jobs/2001"), requisitionId: "REQ-111" },
+        { ...job("2002", "https://boards.greenhouse.io/acme/jobs/2002"), requisitionId: "REQ-222" },
+      ],
+      12_000,
+      { feedComplete: false, discoverySource: "greenhouse" }
+    );
+    const rows = getDb()
+      .prepare("SELECT DISTINCT canonical_job_id FROM monitored_jobs WHERE external_job_id IN ('2001', '2002')")
+      .all();
+    expect(rows).toHaveLength(2);
+  });
+
+  it("merges one requisition posted in several locations", () => {
+    store.storeCompanyJobs(
+      ats,
+      [
+        { ...job("3001", "https://boards.greenhouse.io/acme/jobs/3001"), requisitionId: "REQ-333", location: "London, UK" },
+        { ...job("3002", "https://boards.greenhouse.io/acme/jobs/3002"), requisitionId: "REQ-333", location: "Seattle, WA" },
+      ],
+      13_000,
+      { feedComplete: false, discoverySource: "greenhouse" }
+    );
+    const rows = getDb()
+      .prepare("SELECT DISTINCT canonical_job_id AS id FROM monitored_jobs WHERE external_job_id IN ('3001', '3002')")
+      .all() as Array<{ id: number }>;
+    expect(rows).toHaveLength(1);
+    const canonical = getDb()
+      .prepare("SELECT eligibility_status FROM canonical_jobs WHERE id = ?")
+      .get(rows[0].id) as { eligibility_status: string };
+    // Seattle is compatible even though London is not.
+    expect(canonical.eligibility_status).toBe("eligible");
+  });
+
+  it("keeps applied state when a duplicate source arrives later", () => {
+    store.storeCompanyJobs(
+      simplify,
+      [{ ...job("simplify-uuid-2", "https://jobs.lever.co/acme/0a838e66-1ab0-4fc4-b4d3-4671c0352278"), employer: "Acme" }],
+      14_000,
+      { feedComplete: false, discoverySource: "simplify" }
+    );
+    const source = getDb()
+      .prepare("SELECT id, canonical_job_id FROM monitored_jobs WHERE external_job_id = 'simplify-uuid-2'")
+      .get() as { id: number; canonical_job_id: number };
+    store.setJobStatus(source.id, "applied", { resumeVariantId: "backend-v3" });
+
+    const lever = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Acme",
+        careersUrl: "https://jobs.lever.co/acme",
+        atsType: "lever",
+        sourceCompanyKey: "acme-lever",
+        priority: 1,
+      }).id
+    )!;
+    store.storeCompanyJobs(
+      lever,
+      [{ ...job("0a838e66-1ab0-4fc4-b4d3-4671c0352278", "https://jobs.lever.co/acme/0a838e66-1ab0-4fc4-b4d3-4671c0352278"), description: "Backend APIs in Go." }],
+      15_000,
+      { feedComplete: true, discoverySource: "lever" }
+    );
+
+    const leverRow = getDb()
+      .prepare("SELECT canonical_job_id, status FROM monitored_jobs WHERE external_job_id = '0a838e66-1ab0-4fc4-b4d3-4671c0352278'")
+      .get() as { canonical_job_id: number; status: string };
+    expect(leverRow.canonical_job_id).toBe(source.canonical_job_id);
+    const canonical = getDb()
+      .prepare("SELECT user_state FROM canonical_jobs WHERE id = ?")
+      .get(source.canonical_job_id) as { user_state: string };
+    expect(canonical.user_state).toBe("applied");
+    const recommendation = getDb()
+      .prepare("SELECT status FROM job_recommendations WHERE canonical_job_id = ?")
+      .get(source.canonical_job_id) as { status: string };
+    expect(recommendation.status).toBe("applied");
+    const application = getDb()
+      .prepare("SELECT discovery_source, resume_variant_id FROM applications WHERE canonical_job_id = ?")
+      .get(source.canonical_job_id) as { discovery_source: string; resume_variant_id: string };
+    expect(application).toEqual({ discovery_source: "simplify", resume_variant_id: "backend-v3" });
+  });
+
+  it("flags same-title roles without a strong key for review instead of merging", () => {
+    store.storeCompanyJobs(
+      ats,
+      [{ ...job("4001", "https://boards.greenhouse.io/acme/jobs/4001"), title: "Platform Engineer, New Grad", description: "Kubernetes and Go." }],
+      16_000,
+      { feedComplete: false, discoverySource: "greenhouse" }
+    );
+    store.storeCompanyJobs(
+      simplify,
+      [{ ...job("simplify-uuid-3", "https://acme.com/careers/platform-new-grad"), title: "Platform Engineer - New Grad", employer: "Acme" }],
+      17_000,
+      { feedComplete: false, discoverySource: "simplify" }
+    );
+    const ids = getDb()
+      .prepare("SELECT canonical_job_id AS id FROM monitored_jobs WHERE external_job_id IN ('4001', 'simplify-uuid-3')")
+      .all() as Array<{ id: number }>;
+    expect(new Set(ids.map((row) => row.id)).size).toBe(2);
+    const flagged = getDb()
+      .prepare("SELECT status FROM job_duplicate_candidates WHERE left_canonical_job_id = ? AND right_canonical_job_id = ?")
+      .get(Math.min(ids[0].id, ids[1].id), Math.max(ids[0].id, ids[1].id)) as { status: string } | undefined;
+    expect(flagged?.status).toBe("pending");
+  });
+});
+
+describe("eligibility gating", () => {
+  let store: typeof import("./job-store");
+  let company: MonitoredCompany;
+
+  beforeAll(async () => {
+    store = await import("./job-store");
+    company = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Eligibility Co",
+        careersUrl: "https://elig.example.com/careers",
+        atsType: "custom",
+        sourceCompanyKey: "eligibility-co",
+        priority: 1,
+      }).id
+    )!;
+    store.updateCandidateProfile({
+      education: {
+        enrollmentStatus: "enrolled",
+        degreeLevel: "bachelors",
+        graduationDate: "2027-12",
+        returningToSchool: true,
+      },
+      internship: { availableTerms: ["Summer 2027"] },
+      location: {
+        allowedCountries: ["US"],
+        preferredRegions: ["WA"],
+        preferredCities: [],
+        willingToRelocate: true,
+        workModes: ["remote", "onsite", "hybrid"],
+      },
+      workAuthorization: {
+        usCitizen: true,
+        authorizedCountries: ["US"],
+        requiresSponsorship: false,
+        hasSecurityClearance: false,
+      },
+      experience: { professionalYears: 1 },
+    });
+  });
+
+  it("lets eligible internships appear, excludes incompatible ones, and labels unknowns", () => {
+    const description = "Build backend services and APIs in Go on AWS. Must be currently enrolled in a degree program.";
+    store.storeCompanyJobs(
+      company,
+      [
+        { ...job("intern-ok", "https://elig.example.com/jobs/1"), title: "Software Engineer Intern, Summer 2027", description },
+        { ...job("intern-london", "https://elig.example.com/jobs/2"), title: "Software Engineer Intern, Summer 2027", location: "London, UK", description },
+        { ...job("intern-fall", "https://elig.example.com/jobs/3"), title: "Software Engineer Intern, Fall 2026", description },
+        { ...job("remote-unknown", "https://elig.example.com/jobs/4"), title: "Backend Software Engineer I", location: "Remote", description: "Build backend APIs in Go." },
+      ],
+      20_000,
+      { feedComplete: false }
+    );
+    const active = store.getRecommendations({ status: "active", limit: 100 });
+    const ids = active.map((recommendation) => recommendation.externalJobId);
+    expect(ids).toContain("intern-ok");
+    expect(ids).not.toContain("intern-london");
+    expect(ids).not.toContain("intern-fall");
+    const unknown = active.find((recommendation) => recommendation.externalJobId === "remote-unknown");
+    expect(unknown?.eligibilityStatus).toBe("unknown");
+    expect(unknown?.eligibilityFindings?.[0].reason).toMatch(/could not be resolved/i);
+  });
+});
+
+describe("Simplify feed ingestion", () => {
+  let store: typeof import("./job-store");
+  let adapters: typeof import("./feed-adapters");
+  let getDb: typeof import("./db").getDb;
+  let feedCompany: MonitoredCompany;
+
+  beforeAll(async () => {
+    ({ getDb } = await import("./db"));
+    store = await import("./job-store");
+    adapters = await import("./feed-adapters");
+    feedCompany = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Simplify: Summer 2027",
+        careersUrl: "https://github.com/SimplifyJobs/Summer2027-Internships",
+        atsType: "custom",
+        sourceCompanyKey: "simplify-feed-summer-2027",
+        priority: 2,
+        active: false,
+      }).id
+    )!;
+  });
+
+  const listings = [
+    {
+      id: "aaaa-1",
+      company_name: "Globex",
+      title: "Software Engineering Intern",
+      url: "https://jobs.ashbyhq.com/globex/c2f8fe4f-07c1-4d43-ae5c-05f057842e57/application",
+      locations: ["Seattle, WA", "Remote in USA"],
+      terms: ["Summer 2027"],
+      active: true,
+      is_visible: true,
+      date_posted: 1_790_000_000,
+      date_updated: 1_790_000_100,
+      source: "Simplify",
+      sponsorship: "Other",
+      degrees: ["Bachelor's"],
+    },
+    { id: "bbbb-2", company_name: "", title: "Broken", url: "nope", locations: [], active: true },
+  ];
+
+  it("imports idempotently and reports malformed records", () => {
+    const first = adapters.parseSimplifyListings(listings, { seasons: ["Summer 2027"] });
+    expect(first.issues).toEqual([{ index: 1, id: "bbbb-2", reason: "Missing company_name" }]);
+    store.storeCompanyJobs(feedCompany, first.jobs, 30_000, { feedComplete: false, discoverySource: "simplify" });
+    const second = adapters.parseSimplifyListings(listings, { seasons: ["Summer 2027"] });
+    const result = store.storeCompanyJobs(feedCompany, second.jobs, 31_000, { feedComplete: false, discoverySource: "simplify" });
+    expect(result).toMatchObject({ inserted: 0, updated: 1 });
+
+    const rows = getDb()
+      .prepare("SELECT employer, locations_json, seasons_json, discovery_source, source_posted_at FROM monitored_jobs WHERE external_job_id = 'aaaa-1'")
+      .all() as Array<Record<string, string>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].employer).toBe("Globex");
+    expect(JSON.parse(rows[0].locations_json)).toEqual(["Seattle, WA", "Remote in USA"]);
+    expect(JSON.parse(rows[0].seasons_json)).toEqual(["Summer 2027"]);
+    expect(rows[0].discovery_source).toBe("simplify");
+    expect(rows[0].source_posted_at).toBe(new Date(1_790_000_000 * 1000).toISOString());
+
+    const queued = getDb()
+      .prepare(
+        `SELECT COUNT(*) AS count FROM description_enrichment_queue q
+         INNER JOIN monitored_jobs j ON j.id = q.monitored_job_id WHERE j.external_job_id = 'aaaa-1'`
+      )
+      .get() as { count: number };
+    expect(queued.count).toBe(1);
+  });
+
+  it("closes a known listing the source marks inactive", () => {
+    const inactive = adapters.parseSimplifyListings([{ ...listings[0], active: false }], { seasons: ["Summer 2027"] });
+    expect(store.storeCompanyJobs(feedCompany, inactive.jobs, 32_000, { feedComplete: false, discoverySource: "simplify" }).closed).toBe(1);
+    const row = getDb()
+      .prepare("SELECT verification_state, verification_evidence FROM monitored_jobs WHERE external_job_id = 'aaaa-1'")
+      .get() as { verification_state: string; verification_evidence: string };
+    expect(row.verification_state).toBe("closed");
+    expect(row.verification_evidence).toContain("inactive");
+  });
+});
+
+function job(externalJobId: string, url: string): FetchedJob {
+  return {
+    externalJobId,
+    title: "Software Engineer I, Backend",
+    location: "Seattle, WA",
+    url,
+    description: "Build backend APIs and distributed services in Go on AWS.",
+    descriptionHash: `hash-${externalJobId}`,
+    score: 18,
+    scoreReasons: ["Backend/service engineering"],
+  };
+}

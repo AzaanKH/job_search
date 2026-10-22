@@ -1,0 +1,72 @@
+import { AlertTriangle, CheckCircle2, Clock3, Database, Radar } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { getSyncHealth } from "@/lib/job-store";
+import { HealthActions } from "./HealthActions";
+import { PageHeader } from "@/components/PageHeader";
+
+export const dynamic = "force-dynamic";
+
+export default function HealthPage() {
+  const health = getSyncHealth();
+  const metrics = [
+    { label: "Healthy", value: health.totals.healthyCompanies, icon: CheckCircle2 },
+    { label: "Due or stale", value: health.totals.staleCompanies, icon: Clock3 },
+    { label: "Failing", value: health.totals.failingCompanies, icon: AlertTriangle },
+    { label: "New jobs / 24h", value: health.totals.jobsLast24Hours, icon: Radar },
+    { label: "Active sources", value: health.totals.activeCompanies, icon: Database },
+  ];
+
+  return (
+    <main className="mx-auto max-w-7xl space-y-8 px-6 py-8">
+      <PageHeader
+        title="Sync health"
+        description="Freshness, failures, and scheduled source coverage."
+        actions={<HealthActions />}
+      />
+
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {metrics.map(({ label, value, icon: Icon }) => (
+          <Card key={label}>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">{label}</CardTitle>
+              <Icon className="h-4 w-4 text-muted-foreground" />
+            </CardHeader>
+            <CardContent><div className="text-3xl font-bold tabular-nums">{value}</div></CardContent>
+          </Card>
+        ))}
+      </section>
+
+      <Card>
+        <CardHeader><CardTitle>Company freshness</CardTitle></CardHeader>
+        <CardContent className="overflow-x-auto">
+          <Table>
+            <TableHeader><TableRow><TableHead>Company</TableHead><TableHead>Source</TableHead><TableHead>Priority</TableHead><TableHead>Last checked</TableHead><TableHead>Next due</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {health.companies.map((company) => (
+                <TableRow key={company.id}>
+                  <TableCell className="font-medium">{company.company}</TableCell>
+                  <TableCell>{company.atsType}</TableCell>
+                  <TableCell>{company.priority}</TableCell>
+                  <TableCell>{formatTimestamp(company.lastCheckedAt)}</TableCell>
+                  <TableCell>{formatTimestamp(company.nextDueAt)}</TableCell>
+                  <TableCell>
+                    <div className="flex max-w-md flex-col gap-1">
+                      <Badge className="w-fit" variant={company.lastStatus === "success" ? "secondary" : company.lastStatus ? "destructive" : "outline"}>{company.lastStatus ?? "never run"}</Badge>
+                      {company.lastError ? <span className="text-xs text-destructive">{company.lastError}</span> : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
+
+function formatTimestamp(value?: number) {
+  return value ? new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "Never";
+}

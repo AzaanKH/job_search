@@ -1,0 +1,283 @@
+// Active-listing verification and description enrichment. Both fetch the
+// posting page, so they share one request and one classifier.
+//
+// Only explicit evidence closes a listing (404/410, an expired JobPosting, or
+// closed-posting text). Blocked responses (403/429/captcha) and inconclusive
+// ones (timeouts, 5xx, unknown pages) are recorded but never close anything.
+
+import { getDb } from "@/lib/db";
+import { extractJsonLdJobPostings, htmlToText } from "@/lib/job-board-sync";
+import {
+  applyEnrichedDescription,
+  closeSourceJobFromVerification,
+  recordSourceVerification,
+} from "@/lib/job-store";
+
+export type ListingCheck = {
+  result: "open" | "closed" | "blocked" | "inconclusive";
+  evidence: string;
+  httpStatus?: number;
+  description?: string;
+};
+
+const CLOSED_TEXT = [
+  /no longer (?:accepting applications|available|open|active|being accepted)/i,
+  /(?:position|role|job|requisition) (?:has been |is )?(?:filled|closed)\b/i,
+  /(?:this )?job (?:posting )?(?:has |is )?(?:expired|closed|no longer exists)/i,
+  /job (?:not found|could not be found)/i,
+  /the page you are looking for (?:doesn't|does not|no longer) exist/i,
+  /posting (?:is )?(?:closed|unavailable)/i,
+];
+const BLOCKED_TEXT = [
+  /captcha/i,
+  /are you a robot/i,
+  /verify you are human/i,
+  /attention required.{0,40}cloudflare/i,
+  /access denied/i,
+  /enable javascript and cookies to continue/i,
+];
+
+const USER_AGENT = "job-search-monitor/0.1 (personal job search; listing verification)";
+const MIN_DESCRIPTION_LENGTH = 200;
+
+/** Pure classifier so the rules are testable without the network. */
+export function classifyListingResponse(input: {
+  status: number;
+  body: string;
+  requestedUrl: string;
+  finalUrl: string;
+  now?: number;
+}): ListingCheck {
+  const { status, body } = input;
+  const now = input.now ?? Date.now();
+  if (status === 404 || status === 410) {
+    return { result: "closed", httpStatus: status, evidence: `HTTP ${status} for ${input.requestedUrl}` };
+  }
+  const blocked = BLOCKED_TEXT.find((pattern) => pattern.test(body.slice(0, 20_000)));
+  if (status === 401 || status === 403 || status === 429 || blocked) {
+    return {
+      result: "blocked",
+      httpStatus: status,
+      evidence: blocked ? `HTTP ${status}; page matched ${blocked.source}` : `HTTP ${status}`,
+    };
+  }
+  if (status >= 500 || status < 200 || status >= 300) {
+    return { result: "inconclusive", httpStatus: status, evidence: `HTTP ${status}` };
+  }
+
+  // Greenhouse redirects closed postings to the board with `?error=true`.
+  const redirected = input.finalUrl !== input.requestedUrl;
+  if (redirected && /[?&]error=true\b/.test(input.finalUrl)) {
+    return { result: "closed", httpStatus: status, evidence: `Redirected to ${input.finalUrl}` };
+  }
+
+  const postings = extractJsonLdJobPostings(body) as Array<Record<string, unknown>>;
+  const posting = postings[0];
+  const validThrough = typeof posting?.validThrough === "string" ? Date.parse(posting.validThrough) : Number.NaN;
+  if (Number.isFinite(validThrough) && validThrough < now) {
+    return {
+      result: "closed",
+      httpStatus: status,
+      evidence: `JobPosting validThrough ${String(posting?.validThrough)} has passed`,
+    };
+  }
+
+  const text = htmlToText(body);
+  const closedText = CLOSED_TEXT.map((pattern) => pattern.exec(text)).find(Boolean);
+  // Closed-posting text only counts when the page lacks a live JobPosting.
+  if (closedText && !posting) {
+    return {
+      result: "closed",
+      httpStatus: status,
+      evidence: `Page text: "${excerptAround(text, closedText.index ?? 0)}"`,
+    };
+  }
+
+  const description =
+    typeof posting?.description === "string" ? htmlToText(posting.description) : undefined;
+  if (posting) {
+    return { result: "open", httpStatus: status, evidence: "HTTP 200 with JobPosting structured data", description };
+  }
+  if (redirected) {
+    return {
+      result: "inconclusive",
+      httpStatus: status,
+      evidence: `Redirected to ${input.finalUrl} without posting data`,
+    };
+  }
+  return { result: "open", httpStatus: status, evidence: "HTTP 200; no closure signal on page" };
+}
+
+export async function checkListing(url: string, fetchImpl: typeof fetch = fetch): Promise<ListingCheck> {
+  try {
+    const response = await fetchImpl(url, {
+      redirect: "follow",
+      headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const body = await response.text().catch(() => "");
+    const check = classifyListingResponse({
+      status: response.status,
+      body,
+      requestedUrl: url,
+      finalUrl: response.url || url,
+    });
+    if (check.result === "open" && !check.description) {
+      check.description = await fetchAtsDescription(url, fetchImpl).catch(() => undefined);
+    }
+    return check;
+  } catch (error) {
+    return {
+      result: "inconclusive",
+      evidence: `Request failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/** Public ATS APIs for pages that render client-side. */
+async function fetchAtsDescription(rawUrl: string, fetchImpl: typeof fetch) {
+  const url = new URL(rawUrl);
+  const segments = url.pathname.split("/").filter(Boolean);
+  let apiUrl: string | null = null;
+  if (/(^|\.)lever\.co$/.test(url.hostname) && segments.length >= 2) {
+    apiUrl = `https://api.lever.co/v0/postings/${segments[0]}/${segments[1]}`;
+  } else if (/greenhouse\.io$/.test(url.hostname) && segments.includes("jobs")) {
+    const board = segments[0];
+    const id = segments[segments.indexOf("jobs") + 1];
+    if (board && id) apiUrl = `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
+  }
+  if (!apiUrl) return undefined;
+  const response = await fetchImpl(apiUrl, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) return undefined;
+  const data = (await response.json()) as { content?: string; descriptionPlain?: string; description?: string; lists?: Array<{ text?: string; content?: string }> };
+  const html = data.content ?? data.description ?? "";
+  const lists = (data.lists ?? []).map((list) => `${list.text ?? ""}\n${htmlToText(list.content ?? "")}`).join("\n");
+  const text = [data.descriptionPlain ?? htmlToText(decodeEntities(html)), lists].filter(Boolean).join("\n").trim();
+  return text || undefined;
+}
+
+/**
+ * Processes due enrichment rows. Each fetch also verifies the listing, so a
+ * closed posting found during enrichment is closed with evidence.
+ */
+export async function runDescriptionEnrichment(
+  options: { limit?: number; fetchImpl?: typeof fetch } = {}
+) {
+  const database = getDb();
+  const now = Date.now();
+  const rows = database
+    .prepare(
+      `SELECT q.id, q.monitored_job_id, q.url, q.attempts
+       FROM description_enrichment_queue q
+       INNER JOIN monitored_jobs j ON j.id = q.monitored_job_id
+       LEFT JOIN canonical_jobs c ON c.id = j.canonical_job_id
+       WHERE q.status = 'pending' AND q.next_attempt_at <= ? AND j.closed_at IS NULL
+       ORDER BY CASE c.eligibility_status WHEN 'ineligible' THEN 1 ELSE 0 END,
+                j.score DESC, q.id
+       LIMIT ?`
+    )
+    .all(now, Math.max(1, Math.min(200, options.limit ?? 40))) as Array<{
+      id: number;
+      monitored_job_id: number;
+      url: string;
+      attempts: number;
+    }>;
+  const summary = { processed: 0, enriched: 0, closed: 0, blocked: 0, inconclusive: 0, failed: 0 };
+  const update = database.prepare(
+    `UPDATE description_enrichment_queue
+     SET status = ?, attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ?
+     WHERE id = ?`
+  );
+
+  for (const row of rows) {
+    summary.processed += 1;
+    const check = await checkListing(row.url, options.fetchImpl);
+    const at = Date.now();
+    if (check.result === "closed") {
+      closeSourceJobFromVerification(row.monitored_job_id, { evidence: check.evidence, httpStatus: check.httpStatus }, at);
+      update.run("skipped", 0, `Closed: ${check.evidence}`, at, row.id);
+      summary.closed += 1;
+      continue;
+    }
+    if (check.result === "open" && check.description && check.description.length >= MIN_DESCRIPTION_LENGTH) {
+      applyEnrichedDescription(row.monitored_job_id, check.description, at);
+      recordSourceVerification(row.monitored_job_id, { result: "open", evidence: check.evidence, httpStatus: check.httpStatus }, at);
+      update.run("done", 0, null, at, row.id);
+      summary.enriched += 1;
+      continue;
+    }
+    if (check.result !== "open") {
+      recordSourceVerification(row.monitored_job_id, { result: check.result, evidence: check.evidence, httpStatus: check.httpStatus }, at);
+    }
+    const attempts = row.attempts + 1;
+    const exhausted = attempts >= 4;
+    update.run(
+      exhausted ? "failed" : "pending",
+      at + 6 * 3_600_000 * 2 ** Math.min(attempts, 4),
+      check.result === "open" ? "No machine-readable description on page" : check.evidence,
+      at,
+      row.id
+    );
+    if (check.result === "blocked") summary.blocked += 1;
+    else if (check.result === "inconclusive") summary.inconclusive += 1;
+    else summary.failed += 1;
+  }
+  return summary;
+}
+
+/**
+ * Rechecks open canonical jobs that matter (recommended or queued) whose
+ * last verification is older than `maxAgeHours`.
+ */
+export async function verifyPriorityListings(
+  options: { limit?: number; maxAgeHours?: number; canonicalJobIds?: number[]; fetchImpl?: typeof fetch } = {}
+) {
+  const database = getDb();
+  const cutoff = Date.now() - (options.maxAgeHours ?? 24) * 3_600_000;
+  const limit = Math.max(1, Math.min(200, options.limit ?? 25));
+  const rows = options.canonicalJobIds?.length
+    ? (database
+        .prepare(
+          `SELECT j.id, j.url FROM canonical_jobs c
+           INNER JOIN monitored_jobs j ON j.id = c.primary_source_job_id
+           WHERE c.id IN (${options.canonicalJobIds.map(() => "?").join(", ")})`
+        )
+        .all(...options.canonicalJobIds) as Array<{ id: number; url: string }>)
+    : (database
+        .prepare(
+          `SELECT j.id, j.url FROM canonical_jobs c
+           INNER JOIN monitored_jobs j ON j.id = c.primary_source_job_id
+           WHERE c.merged_into_id IS NULL AND c.availability = 'open'
+             AND c.eligibility_status <> 'ineligible'
+             AND (EXISTS (SELECT 1 FROM job_recommendations r WHERE r.canonical_job_id = c.id AND r.status = 'active')
+                  OR EXISTS (SELECT 1 FROM daily_queue_items q WHERE q.canonical_job_id = c.id AND q.state = 'queued'))
+             AND COALESCE(c.verified_at, 0) < ?
+           ORDER BY c.score DESC LIMIT ?`
+        )
+        .all(cutoff, limit) as Array<{ id: number; url: string }>);
+
+  const results: Array<{ monitoredJobId: number } & ListingCheck> = [];
+  for (const row of rows) {
+    const check = await checkListing(row.url, options.fetchImpl);
+    if (check.result === "closed") {
+      closeSourceJobFromVerification(row.id, { evidence: check.evidence, httpStatus: check.httpStatus });
+    } else {
+      recordSourceVerification(row.id, { result: check.result, evidence: check.evidence, httpStatus: check.httpStatus });
+    }
+    results.push({ monitoredJobId: row.id, ...check, description: undefined });
+  }
+  return results;
+}
+
+function excerptAround(text: string, index: number) {
+  return text.slice(Math.max(0, index - 40), index + 120).replace(/\s+/g, " ").trim();
+}
+
+function decodeEntities(value: string) {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}

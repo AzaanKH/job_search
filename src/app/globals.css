@@ -1,0 +1,201 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-public-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-source-serif), ui-serif, Georgia, serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --color-approved: var(--approved);
+  --color-pending: var(--pending);
+  --color-rejected: var(--rejected);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+}
+
+/* Proofreading palette: cool paper, pen-ink blue, and three proof-mark
+   colors (pine = approved, ochre = query/pending, brick = rejected). */
+:root {
+  --radius: 0.375rem;
+  --background: #f6f7f9;
+  --foreground: #1b2236;
+  --card: #ffffff;
+  --card-foreground: #1b2236;
+  --popover: #ffffff;
+  --popover-foreground: #1b2236;
+  --primary: #2b3f9e;
+  --primary-foreground: #f6f7f9;
+  --secondary: #e9ecf3;
+  --secondary-foreground: #1b2236;
+  --muted: #eceef3;
+  --muted-foreground: #5a6377;
+  --accent: #e6e9f2;
+  --accent-foreground: #1b2236;
+  --destructive: #b23a3a;
+  --border: #dde1e9;
+  --input: #d3d8e2;
+  --ring: #2b3f9e;
+  --approved: #2e7a55;
+  --pending: #a8730f;
+  --rejected: #b23a3a;
+  --chart-1: #2b3f9e;
+  --chart-2: #2e7a55;
+  --chart-3: #a8730f;
+  --chart-4: #6b5bb5;
+  --chart-5: #b23a3a;
+}
+
+.dark {
+  --background: #0f131c;
+  --foreground: #e5e8ef;
+  --card: #151a26;
+  --card-foreground: #e5e8ef;
+  --popover: #151a26;
+  --popover-foreground: #e5e8ef;
+  --primary: #93a4ff;
+  --primary-foreground: #0f131c;
+  --secondary: #1f2636;
+  --secondary-foreground: #e5e8ef;
+  --muted: #1b2130;
+  --muted-foreground: #9099ad;
+  --accent: #212839;
+  --accent-foreground: #e5e8ef;
+  --destructive: #ee7b7b;
+  --border: #252d3f;
+  --input: #2d3649;
+  --ring: #93a4ff;
+  --approved: #62c08f;
+  --pending: #ddaa45;
+  --rejected: #ee7b7b;
+  --chart-1: #93a4ff;
+  --chart-2: #62c08f;
+  --chart-3: #ddaa45;
+  --chart-4: #b4a6f2;
+  --chart-5: #ee7b7b;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  h1 {
+    font-family: var(--font-serif);
+    font-optical-sizing: auto;
+  }
+}
+
+@keyframes sync-feedback-pop {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-chart-2) 28%, transparent);
+  }
+  45% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 10px color-mix(in oklab, var(--color-chart-2) 0%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-chart-2) 0%, transparent);
+  }
+}
+
+@keyframes sync-feedback-check {
+  0% {
+    transform: rotate(-18deg) scale(0.72);
+    opacity: 0;
+  }
+  55% {
+    transform: rotate(8deg) scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes applied-feedback-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: translateY(-1px) scale(1.04);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes applied-feedback-check {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.18);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@layer utilities {
+  /* Text that is (or would be) part of a document: resume claims, posting
+     requirements. Everything else is the tool's own voice in sans. */
+  .document-text {
+    font-family: var(--font-serif);
+    font-optical-sizing: auto;
+    line-height: 1.55;
+  }
+
+  .sync-feedback-pop {
+    animation: sync-feedback-pop 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sync-feedback-check {
+    animation: sync-feedback-check 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .applied-feedback-pop {
+    animation: applied-feedback-pop 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .applied-feedback-check {
+    animation: applied-feedback-check 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

@@ -1,0 +1,38 @@
+import { jsonError, parseId, readJson } from "@/lib/api";
+import { applyQueueAction, type QueueAction } from "@/lib/daily-queue";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await context.params;
+    applyQueueAction(parseId(id), parseQueueAction(await readJson(request)));
+    return Response.json({ ok: true });
+  } catch (error) {
+    return jsonError(error, 400);
+  }
+}
+
+function parseQueueAction(body: Record<string, unknown>): QueueAction {
+  switch (body.action) {
+    case "apply":
+      return {
+        type: "apply",
+        context: {
+          resumeVariantId: typeof body.resumeVariantId === "string" ? body.resumeVariantId : undefined,
+          applicationChannel: typeof body.applicationChannel === "string" ? body.applicationChannel : undefined,
+        },
+      };
+    case "dismiss":
+      return { type: "dismiss" };
+    case "defer":
+      return { type: "defer", untilDate: String(body.untilDate ?? "") };
+    case "clarify":
+      return { type: "clarify", note: String(body.note ?? "") };
+    case "notified":
+      return { type: "notified" };
+    default:
+      throw new Error("action must be apply, dismiss, defer, clarify, or notified");
+  }
+}

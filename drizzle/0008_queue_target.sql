@@ -1,0 +1,1 @@
+ALTER TABLE `daily_queues` ADD `target` integer;
