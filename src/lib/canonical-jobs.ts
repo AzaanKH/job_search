@@ -17,6 +17,7 @@ import { postingFromRow } from "@/lib/job-evaluation";
 import {
   normalizeEmployerKey,
   normalizeTitleKey,
+  sameRoleTitle,
   strongIdentityKeys,
   titleSimilarity,
 } from "@/lib/job-identity";
@@ -36,6 +37,7 @@ const DUPLICATE_TITLE_THRESHOLD = 0.8;
 
 type SourceRow = {
   id: number;
+  company_id: number | null;
   company: string;
   ats_type: string;
   source_company_key: string;
@@ -130,7 +132,18 @@ export function attachSourceJob(
   const lookup = database.prepare("SELECT canonical_job_id FROM canonical_job_keys WHERE key = ?");
   for (const key of keys) {
     const hit = lookup.get(key) as { canonical_job_id: number } | undefined;
-    if (hit) addMatch(hit.canonical_job_id, keyKind(key));
+    if (!hit) continue;
+    const kind = keyKind(key);
+    // Some employers file distinct postings under one requisition id, so a
+    // requisition match alone joins only when the titles name the same role.
+    if (kind === "req" && !requisitionMatchHolds(database, row, hit.canonical_job_id)) {
+      // The key points at whichever role claimed the requisition first; a
+      // same-role sibling on this board may live on another canonical.
+      const sibling = sameRoleRequisitionSibling(database, row);
+      if (sibling) addMatch(sibling, kind);
+      continue;
+    }
+    addMatch(hit.canonical_job_id, kind);
   }
   if (row.canonical_job_id) addMatch(row.canonical_job_id, "existing");
 
@@ -346,6 +359,88 @@ export function mergeCanonicalJobs(
   refreshCanonicalJob(database, winnerId, now);
 }
 
+/**
+ * Splits canonical jobs that grouped distinct postings only because the
+ * employer reused a requisition id. The posting the user acted on stays (the
+ * one an application is attributed to, else the primary), together with every
+ * source naming the same role or sharing a posting identity with a kept one.
+ * The rest are detached, start as new (the human state belonged to the role
+ * the user saw), and re-attach under the current matching rules. Cached
+ * descriptions are cleared so the next sync rebuilds their recommendations.
+ */
+export function splitMisgroupedCanonicals(database: Database.Database, now = Date.now()) {
+  const groups = database
+    .prepare(
+      `SELECT c.id, c.primary_source_job_id FROM canonical_jobs c
+       WHERE c.merged_into_id IS NULL
+         AND (SELECT COUNT(DISTINCT j.title) FROM monitored_jobs j WHERE j.canonical_job_id = c.id) > 1`
+    )
+    .all() as Array<{ id: number; primary_source_job_id: number | null }>;
+  const sourcesOf = database.prepare("SELECT * FROM monitored_jobs WHERE canonical_job_id = ? ORDER BY id");
+  const attributedSource = database.prepare(
+    "SELECT attributed_source_job_id AS id FROM applications WHERE canonical_job_id = ? AND attributed_source_job_id IS NOT NULL"
+  );
+  const deleteKey = database.prepare("DELETE FROM canonical_job_keys WHERE key = ? AND canonical_job_id = ?");
+  const resetRecommendation = database.prepare(
+    `UPDATE job_recommendations SET status = 'active', updated_at = ?
+     WHERE monitored_job_id = ? AND status IN ('applied', 'dismissed')`
+  );
+  const detach = database.prepare(
+    `UPDATE monitored_jobs
+     SET canonical_job_id = NULL,
+         status = CASE WHEN status IN ('applied', 'dismissed') THEN 'new' ELSE status END,
+         updated_at = ?
+     WHERE id = ?`
+  );
+  const clearCachedDetail = database.prepare("UPDATE monitored_jobs SET description_hash = NULL WHERE canonical_job_id = ?");
+  const postingKeys = (source: SourceRow) => sourceKeysFor(source).filter((key) => !key.startsWith("req:"));
+
+  const detachedIds: number[] = [];
+  const touched = new Set<number>();
+  for (const group of groups) {
+    const sources = sourcesOf.all(group.id) as SourceRow[];
+    const attributed = attributedSource.get(group.id) as { id: number } | undefined;
+    const anchor =
+      sources.find((source) => source.id === attributed?.id) ??
+      sources.find((source) => source.id === group.primary_source_job_id) ??
+      choosePrimarySource(sources);
+    const kept = new Set([anchor.id]);
+    const keptKeys = new Set(postingKeys(anchor));
+    let pending = sources.filter((source) => source.id !== anchor.id);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const source of pending) {
+        const keys = postingKeys(source);
+        if (sameRoleTitle(source.title, anchor.title) || keys.some((key) => keptKeys.has(key))) {
+          kept.add(source.id);
+          keys.forEach((key) => keptKeys.add(key));
+          changed = true;
+        }
+      }
+      pending = pending.filter((source) => !kept.has(source.id));
+    }
+    if (pending.length === 0) continue;
+
+    clearCachedDetail.run(group.id);
+    for (const source of pending) {
+      for (const key of postingKeys(source)) if (!keptKeys.has(key)) deleteKey.run(key, group.id);
+      resetRecommendation.run(now, source.id);
+      detach.run(now, source.id);
+      detachedIds.push(source.id);
+    }
+    touched.add(group.id);
+  }
+
+  const created = new Set<number>();
+  for (const id of detachedIds) {
+    const result = attachSourceJob(database, id, now);
+    touched.add(result.canonicalJobId);
+    if (result.created) created.add(result.canonicalJobId);
+  }
+  for (const id of touched) refreshCanonicalJob(database, resolveCanonicalId(database, id), now);
+  return { examined: groups.length, split: touched.size - created.size, detached: detachedIds.length, created: created.size };
+}
+
 /** Reviewer decision on a flagged pair. */
 export function resolveDuplicateCandidate(
   database: Database.Database,
@@ -552,6 +647,29 @@ function sameNamespaceConflict(left: string[], right: string[]) {
     if (leftKeys && ![...rightKeys].some((key) => leftKeys.has(key))) return true;
   }
   return false;
+}
+
+function requisitionMatchHolds(database: Database.Database, row: SourceRow, canonicalJobId: number) {
+  const canonical = getCanonical(database, resolveCanonicalId(database, canonicalJobId));
+  return !!canonical && sameRoleTitle(row.title, canonical.title);
+}
+
+function sameRoleRequisitionSibling(database: Database.Database, row: SourceRow) {
+  const requisition = row.requisition_id?.trim().toLowerCase();
+  if (!requisition || row.company_id === null) return undefined;
+  const siblings = database
+    .prepare(
+      `SELECT DISTINCT canonical_job_id AS id FROM monitored_jobs
+       WHERE company_id = ? AND id <> ? AND canonical_job_id IS NOT NULL
+         AND LOWER(TRIM(requisition_id)) = ?`
+    )
+    .all(row.company_id, row.id, requisition) as Array<{ id: number }>;
+  for (const sibling of siblings) {
+    const id = resolveCanonicalId(database, sibling.id);
+    const canonical = getCanonical(database, id);
+    if (canonical && sameRoleTitle(row.title, canonical.title)) return id;
+  }
+  return undefined;
 }
 
 function keyKind(key: string) {

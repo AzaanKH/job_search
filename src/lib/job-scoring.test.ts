@@ -84,6 +84,9 @@ describe("employerExclusion", () => {
     ["general dynamics mission systems", "Software Engineer", "Defense employer"],
     ["rtx", "Software Engineer I", "Defense employer"],
     ["rtxyz", "Software Engineer", undefined],
+    ["integrate", "Backend Engineer", "Defense employer"],
+    ["integrate io", "Backend Engineer", undefined],
+    ["northslope", "Deployment Strategist", "Defense employer"],
     ["stripe", "Software Engineer", undefined],
     [null, "Software Engineer", undefined],
   ])("%s: %s → %s", (employerKey, title, reason) => {

@@ -223,6 +223,37 @@ export function titleSimilarity(left: string, right: string) {
   return shared / (a.size + b.size - shared);
 }
 
+// Words that set a role's level. Titles that differ in any of them are
+// different jobs even when the employer files them under one requisition.
+const LEVEL_TOKENS = new Set([
+  "intern", "junior", "associate", "senior", "staff", "principal", "lead", "distinguished", "fellow",
+  "manager", "director", "head", "vp", "chief", "i", "ii", "iii", "iv", "v",
+]);
+const SAME_ROLE_SIMILARITY = 0.8;
+
+/**
+ * Whether two titles name the same role, e.g. one requisition posted in
+ * several locations ("Backend Engineer (NYC)" / "Backend Engineer, Remote").
+ * Some employers reuse a requisition id across distinct postings, so a shared
+ * requisition is only trusted when this holds. Parenthesised qualifiers and
+ * gender markers ("m/f/d") are ignored; level words must match exactly.
+ */
+export function sameRoleTitle(left: string, right: string) {
+  const a = coreTitleTokens(left);
+  const b = coreTitleTokens(right);
+  if (a.length === 0 || b.length === 0) return normalizeTitleKey(left) === normalizeTitleKey(right);
+  const levels = (tokens: string[]) => tokens.filter((token) => LEVEL_TOKENS.has(token)).sort().join(" ");
+  if (levels(a) !== levels(b)) return false;
+  return titleSimilarity(a.join(" "), b.join(" ")) >= SAME_ROLE_SIMILARITY;
+}
+
+function coreTitleTokens(title: string) {
+  const stripped = title
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .replace(/\b[mfwhd]\s*\/\s*[mfwhd](?:\s*\/\s*[mfwhd])?\b/gi, " ");
+  return [...new Set(normalizeTitleKey(stripped).split(" ").filter(Boolean))];
+}
+
 export function isUuid(value: string | undefined) {
   return !!value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }

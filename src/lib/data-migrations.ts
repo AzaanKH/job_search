@@ -4,7 +4,7 @@
 
 import type Database from "better-sqlite3";
 import { getCandidateProfile } from "@/lib/candidate-profile";
-import { attachSourceJob, refreshCanonicalJob } from "@/lib/canonical-jobs";
+import { attachSourceJob, refreshCanonicalJob, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { reevaluateStoredJobs } from "@/lib/job-evaluation";
 import { scoreJob } from "@/lib/job-scoring";
@@ -25,6 +25,8 @@ const DISCOVERY_SOURCE_KEYS: Record<string, string> = {
 export function runDataMigrations(database: Database.Database) {
   runOnce(database, "data:canonical_jobs_v1", () => backfillCanonicalJobs(database));
   runOnce(database, "data:full_recommendation_descriptions_v1", () => queueTruncatedDescriptions(database));
+  // Requisition ids reused across distinct postings had merged them.
+  runOnce(database, "data:split_requisition_merges_v1", () => splitMisgroupedCanonicals(database));
 }
 
 /**

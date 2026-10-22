@@ -7,6 +7,7 @@ import {
   normalizeApplicationUrl,
   normalizeEmployerKey,
   requisitionKey,
+  sameRoleTitle,
 } from "./job-identity";
 
 describe("application URL normalization", () => {
@@ -58,5 +59,31 @@ describe("ATS identity keys", () => {
   it("normalizes employer names", () => {
     expect(normalizeEmployerKey("Acme, Inc.")).toBe(normalizeEmployerKey("ACME"));
     expect(normalizeEmployerKey("Johnson & Johnson")).toBe("johnson and johnson");
+  });
+});
+
+describe("same-role titles", () => {
+  // Pairs observed sharing one employer requisition id.
+  it.each([
+    ["Billing Manager", "Manager, Billing"],
+    ["Senior Manager, Forward Deployed Engineering", "Senior Manager, Forward Deployed Engineering (UAE)"],
+    ["Senior Majors Account Executive (IBM), New York", "Senior Majors Account Executive, New York"],
+    ["Director, Enterprise - Retail & CPG", "Director, Enterprise - Retail & CPG, m/f/d"],
+    ["Software Engineer - Backend", "Software Engineer, Backend"],
+    ["Sr. Software Engineer", "Senior Software Engineer"],
+  ])("%s ≈ %s", (left, right) => {
+    expect(sameRoleTitle(left, right)).toBe(true);
+  });
+
+  it.each([
+    ["Sr. AI Engineer - FDE (Forward Deployed Engineer) - U.S. Federal Sector", "AI Engineer – Forward Deployed Engineering (AI FDE), U.S. Public Sector (Federal Focus)"],
+    ["Senior Software Engineer - Multi Cloud Efficiency", "Staff Software Engineer - Multi Cloud Efficiency"],
+    ["Recruiter, Tech UR [12-month FTC]", "Sr. Recruiter, Tech [12-month FTC]"],
+    ["Core Account Executive - Public Sector", "Enterprise Account Executive - Federal"],
+    ["Software Engineer I", "Software Engineer II"],
+    ["Candidate Experience Coordinator (6-month contract)", "Candidate Experience Admin (6-month contract)"],
+    ["Senior Account Executive, Saudi Arabia - Startups", "Senior Account Executive, South Africa - Startups"],
+  ])("%s ≠ %s", (left, right) => {
+    expect(sameRoleTitle(left, right)).toBe(false);
   });
 });

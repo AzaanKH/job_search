@@ -1508,16 +1508,6 @@ export const initialMonitoredCompanies: UpsertCompanyInput[] = [
       notes: "GeekWire 200 Q2 2026 rank #157; Software Development; Seattle, Washington. ashby board. Moved from Ashby to JazzHR (2026-10). Manual career page; sync not supported yet.",
     },
   {
-      company: "Integrate",
-      careersUrl: "https://jobs.ashbyhq.com/integrate",
-      atsType: "ashby",
-      sourceCompanyKey: "integrate",
-      active: false,
-      atsSlug: "integrate",
-      priority: 3,
-      notes: "GeekWire 200 Q2 2026 rank #158; Software Development; Seattle, Washington. lever board. Moved from Lever to Ashby (2026-10). Paused: new board lists TS/SCI and Navy roles (defense).",
-    },
-  {
       company: "Pipe17",
       careersUrl: "https://boards.greenhouse.io/pipe17",
       atsType: "greenhouse",

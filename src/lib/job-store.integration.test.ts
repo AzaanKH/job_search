@@ -175,6 +175,62 @@ describe("canonical jobs across sources", () => {
     expect(canonical.eligibility_status).toBe("eligible");
   });
 
+  it("keeps different roles apart even when they share a requisition id", () => {
+    store.storeCompanyJobs(
+      ats,
+      [
+        { ...job("4001", "https://boards.greenhouse.io/acme/jobs/4001"), requisitionId: "REQ-444", title: "Senior Software Engineer, Backend" },
+        { ...job("4002", "https://boards.greenhouse.io/acme/jobs/4002"), requisitionId: "REQ-444" },
+        { ...job("4003", "https://boards.greenhouse.io/acme/jobs/4003"), requisitionId: "REQ-444", title: "Software Engineer I - Backend (Remote)" },
+      ],
+      13_500,
+      { feedComplete: false, discoverySource: "greenhouse" }
+    );
+    const rows = getDb()
+      .prepare("SELECT external_job_id AS id, canonical_job_id AS cid FROM monitored_jobs WHERE external_job_id IN ('4001', '4002', '4003')")
+      .all() as Array<{ id: string; cid: number }>;
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row.cid]));
+    expect(byId["4001"]).not.toBe(byId["4002"]);
+    // Same role in another location still merges through the requisition.
+    expect(byId["4003"]).toBe(byId["4002"]);
+  });
+
+  it("splits an existing requisition merge and keeps state on the posting the user saw", async () => {
+    const canonical = await import("./canonical-jobs");
+    store.storeCompanyJobs(
+      ats,
+      [
+        { ...job("5001", "https://boards.greenhouse.io/acme/jobs/5001"), requisitionId: "REQ-555" },
+        { ...job("5002", "https://boards.greenhouse.io/acme/jobs/5002"), requisitionId: "REQ-556", title: "Staff Software Engineer, Backend" },
+      ],
+      13_600,
+      { feedComplete: false, discoverySource: "greenhouse" }
+    );
+    const ids = () =>
+      Object.fromEntries(
+        (getDb()
+          .prepare("SELECT external_job_id AS id, canonical_job_id AS cid, status FROM monitored_jobs WHERE external_job_id IN ('5001', '5002')")
+          .all() as Array<{ id: string; cid: number; status: string }>).map((row) => [row.id, row])
+      );
+    const before = ids();
+    // Reproduce the old behaviour: the two postings ended up on one canonical.
+    canonical.mergeCanonicalJobs(getDb(), before["5001"].cid, before["5002"].cid, 13_700);
+    getDb().prepare("UPDATE canonical_jobs SET primary_source_job_id = (SELECT id FROM monitored_jobs WHERE external_job_id = '5001') WHERE id = ?").run(before["5001"].cid);
+    canonical.setCanonicalUserState(getDb(), before["5001"].cid, "dismissed", 13_800);
+    expect(ids()["5002"]).toMatchObject({ cid: before["5001"].cid, status: "dismissed" });
+
+    const result = canonical.splitMisgroupedCanonicals(getDb(), 13_900);
+    expect(result.detached).toBeGreaterThanOrEqual(1);
+    const after = ids();
+    expect(after["5001"]).toMatchObject({ cid: before["5001"].cid, status: "dismissed" });
+    expect(after["5002"].cid).not.toBe(before["5001"].cid);
+    expect(after["5002"].status).toBe("new");
+    const split = getDb().prepare("SELECT user_state, title FROM canonical_jobs WHERE id = ?").get(after["5002"].cid) as { user_state: string; title: string };
+    expect(split).toEqual({ user_state: "new", title: "Staff Software Engineer, Backend" });
+    // Running it again changes nothing.
+    expect(canonical.splitMisgroupedCanonicals(getDb(), 14_000).detached).toBe(0);
+  });
+
   it("keeps applied state when a duplicate source arrives later", () => {
     store.storeCompanyJobs(
       simplify,

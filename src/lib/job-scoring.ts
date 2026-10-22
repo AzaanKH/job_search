@@ -181,6 +181,7 @@ const DEFENSE_EMPLOYER_PREFIXES = [
   "lockheed martin",
   "mach industries",
   "northrop grumman",
+  "northslope",
   "overland ai",
   "peraton",
   "raytheon",
@@ -192,6 +193,9 @@ const DEFENSE_EMPLOYER_PREFIXES = [
   "the aerospace",
   "true anomaly",
 ];
+// Exact keys only: these names are too generic for prefix matching
+// ("integrate" must not catch "integrate io").
+const DEFENSE_EMPLOYERS_EXACT = new Set(["integrate"]);
 // Boards dominated by unlevelled experienced roles ("Software Development
 // Engineer"): keep only titles that name an early-career track or class year.
 const EARLY_CAREER_ONLY_EMPLOYERS = new Set(["amazon"]);
@@ -202,7 +206,10 @@ const EARLY_CAREER_TITLE =
 export function employerExclusion(employerKey: string | null | undefined, title: string) {
   if (!employerKey) return undefined;
   if (BLOCKED_EMPLOYERS.has(employerKey)) return "Employer blocked";
-  if (DEFENSE_EMPLOYER_PREFIXES.some((prefix) => employerKey === prefix || employerKey.startsWith(`${prefix} `))) {
+  if (
+    DEFENSE_EMPLOYERS_EXACT.has(employerKey) ||
+    DEFENSE_EMPLOYER_PREFIXES.some((prefix) => employerKey === prefix || employerKey.startsWith(`${prefix} `))
+  ) {
     return "Defense employer";
   }
   if (EARLY_CAREER_ONLY_EMPLOYERS.has(employerKey) && !EARLY_CAREER_TITLE.test(title.toLowerCase())) {
