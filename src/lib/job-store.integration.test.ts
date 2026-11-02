@@ -479,6 +479,49 @@ describe("Simplify feed ingestion", () => {
   });
 });
 
+describe("roles without a description", () => {
+  let store: typeof import("./job-store");
+  let getDb: typeof import("./db").getDb;
+  let company: MonitoredCompany;
+
+  beforeAll(async () => {
+    ({ getDb } = await import("./db"));
+    store = await import("./job-store");
+    company = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Sparse Co",
+        careersUrl: "https://sparse.example.com/careers",
+        atsType: "custom",
+        sourceCompanyKey: "sparse-co",
+        priority: 1,
+      }).id
+    )!;
+  });
+
+  const recommendation = (externalJobId: string) =>
+    getDb()
+      .prepare("SELECT status, description FROM job_recommendations WHERE external_job_id = ?")
+      .get(externalJobId) as { status: string; description: string } | undefined;
+
+  it("recommends a qualifying role before its description arrives", () => {
+    const sparse = { ...job("sparse-1", "https://sparse.example.com/jobs/1"), description: undefined, descriptionHash: undefined };
+    store.storeCompanyJobs(company, [sparse], 20_000, { feedComplete: false });
+    expect(recommendation("sparse-1")).toMatchObject({ status: "active", description: "" });
+
+    const queued = getDb()
+      .prepare("SELECT status FROM description_enrichment_queue WHERE monitored_job_id = (SELECT id FROM monitored_jobs WHERE external_job_id = 'sparse-1')")
+      .get() as { status: string } | undefined;
+    expect(queued?.status).toBe("pending");
+  });
+
+  it("keeps an existing description when a later sync has none", () => {
+    const full = job("sparse-2", "https://sparse.example.com/jobs/2");
+    store.storeCompanyJobs(company, [full], 21_000, { feedComplete: false });
+    store.storeCompanyJobs(company, [{ ...full, description: undefined, descriptionHash: undefined }], 22_000, { feedComplete: false });
+    expect(recommendation("sparse-2")?.description).toBe(full.description);
+  });
+});
+
 function job(externalJobId: string, url: string): FetchedJob {
   return {
     externalJobId,

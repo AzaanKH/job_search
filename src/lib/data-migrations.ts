@@ -7,6 +7,7 @@ import { getCandidateProfile } from "@/lib/candidate-profile";
 import { attachSourceJob, refreshCanonicalJob, retireEmptyCanonical, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { reevaluateStoredJobs } from "@/lib/job-evaluation";
+import { htmlToText } from "@/lib/html-text";
 import { scoreJob } from "@/lib/job-scoring";
 
 // Exclusions that moved from preference scoring to eligibility rules.
@@ -27,6 +28,8 @@ export function runDataMigrations(database: Database.Database) {
   runOnce(database, "data:full_recommendation_descriptions_v1", () => queueTruncatedDescriptions(database));
   // Requisition ids reused across distinct postings had merged them.
   runOnce(database, "data:split_requisition_merges_v1", () => splitMisgroupedCanonicals(database));
+  // Greenhouse escapes its markup, so stored descriptions kept literal tags.
+  runOnce(database, "data:strip_escaped_description_markup_v1", () => cleanStoredDescriptions(database));
   // Re-attaching a source used to strand its old canonical, still open.
   runOnce(database, "data:retire_empty_canonicals_v1", () => retireEmptyCanonicals(database));
 }
@@ -44,6 +47,24 @@ function retireEmptyCanonicals(database: Database.Database) {
   let droppedFlags = 0;
   for (const id of ids) droppedFlags += retireEmptyCanonical(database, id, now);
   return { retired: ids.length, droppedFlags };
+}
+
+const LEAKED_TAG_SQL = (column: string) =>
+  `${column} LIKE '%<p>%' OR ${column} LIKE '%<li>%' OR ${column} LIKE '%</p>%' OR ${column} LIKE '%<br%' OR ${column} LIKE '%<div%'`;
+
+function cleanStoredDescriptions(database: Database.Database) {
+  const clean = (table: string, column: string) => {
+    const rows = database
+      .prepare(`SELECT id, ${column} AS text FROM ${table} WHERE ${LEAKED_TAG_SQL(column)}`)
+      .all() as Array<{ id: number; text: string }>;
+    const update = database.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`);
+    for (const row of rows) update.run(htmlToText(row.text), row.id);
+    return rows.length;
+  };
+  return {
+    jobs: clean("monitored_jobs", "description_snippet"),
+    recommendations: clean("job_recommendations", "description"),
+  };
 }
 
 /**

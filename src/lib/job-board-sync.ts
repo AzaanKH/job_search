@@ -1,3 +1,5 @@
+export { htmlToText } from "@/lib/html-text";
+import { htmlToText } from "@/lib/html-text";
 import {
   listActiveSupportedCompanies,
   listDueSupportedCompanies,
@@ -2227,24 +2229,6 @@ function valueToString(value: unknown) {
   if (typeof value === "string") return value.trim();
   if (typeof value === "number") return String(value);
   return "";
-}
-
-export function htmlToText(html: string) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
 }
 
 function hashText(value: string) {

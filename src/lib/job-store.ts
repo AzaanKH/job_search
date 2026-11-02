@@ -810,11 +810,18 @@ export function rescoreStoredJobs(limit?: number) {
        ORDER BY last_seen_at DESC, id DESC
        LIMIT ?`
     )
-    .all(boundedLimit(limit, 50_000)) as JobRow[];
+    .all(limit === undefined ? -1 : boundedLimit(limit, 1_000_000)) as JobRow[];
   const transaction = database.transaction(() => {
     const profile = getCandidateProfile(database);
     const now = Date.now();
     const canonicalIds = new Set<number>();
+    const promotions: Array<{
+      row: JobRow;
+      job: ReturnType<typeof mapJobRow>;
+      scoreResult: ReturnType<typeof scoreJob>;
+      roleType: string;
+      description: string;
+    }> = [];
 
     for (const row of rows) {
       const job = mapJobRow(row);
@@ -869,11 +876,55 @@ export function rescoreStoredJobs(limit?: number) {
         )
         .run(scoreResult.score, JSON.stringify(scoreResult.reasons), now, job._id);
       if (row.canonical_job_id) canonicalIds.add(resolveCanonicalId(database, row.canonical_job_id));
+      if (!hidden && !row.closed_at && !recommendation) {
+        promotions.push({ row, job, scoreResult, roleType: evaluation.roleType, description });
+      }
     }
 
     for (const id of canonicalIds) refreshCanonicalJob(database, id, now);
+
+    // Sync only creates recommendations from freshly fetched detail, and
+    // cached boards (Greenhouse) skip that. Without this, a role that newly
+    // qualifies under updated scoring would never reach the queue.
+    let promoted = 0;
+    for (const { row, job, scoreResult, roleType, description } of promotions) {
+      if (!row.canonical_job_id) continue;
+      const canonicalJobId = resolveCanonicalId(database, row.canonical_job_id);
+      const hasRecommendation = database
+        .prepare("SELECT 1 FROM job_recommendations WHERE canonical_job_id = ? OR monitored_job_id = ?")
+        .get(canonicalJobId, job._id);
+      if (hasRecommendation) continue;
+      // Snippets are capped at 800 characters; fetch the full posting.
+      if (description.length < 2000) queueDescriptionEnrichment(database, job._id, job.url, now);
+      const company = row.company_id ? getCompanyForSync(row.company_id) : null;
+      if (!company) continue;
+      upsertRecommendation(
+        database,
+        company,
+        {
+          externalJobId: job.externalJobId,
+          title: job.title,
+          location: job.location,
+          locations: job.locations,
+          department: job.department,
+          url: job.url,
+          description,
+          descriptionHash: row.description_hash ?? undefined,
+          score: scoreResult.score,
+          scoreReasons: scoreResult.reasons,
+          excludedReason: scoreResult.excludedReason,
+        },
+        job._id,
+        canonicalJobId,
+        { roleType },
+        profile.profile,
+        now
+      );
+      promoted += 1;
+    }
+
     const relevance = refreshRecommendationRelevance(database, [...canonicalIds], profile.profile, now);
-    return { rescored: rows.length, staleRecommendations: relevance.staled };
+    return { rescored: rows.length, promotedRecommendations: promoted, staleRecommendations: relevance.staled };
   });
 
   return transaction();
@@ -1459,7 +1510,6 @@ function upsertRecommendation(
   const isRecommended =
     !job.excludedReason &&
     job.score >= RECOMMENDATION_SCORE_THRESHOLD &&
-    !!job.description &&
     canonical?.eligibility_status !== "ineligible" &&
     isTargetedRoleType(evaluation.roleType, profile);
 
@@ -1477,7 +1527,9 @@ function upsertRecommendation(
       location: job.location,
       department: job.department ?? null,
       url: job.url,
-      description: job.description,
+      // A role without a description is still worth applying to quickly;
+      // enrichment fills the text in later.
+      description: job.description ?? "",
       descriptionHash: job.descriptionHash ?? null,
       score: job.score,
       scoreReasonsJson: JSON.stringify(job.scoreReasons),
@@ -1503,8 +1555,8 @@ function upsertRecommendation(
                location = @location,
                department = @department,
                url = @url,
-               description = @description,
-               description_hash = @descriptionHash,
+               description = CASE WHEN @description <> '' THEN @description ELSE description END,
+               description_hash = CASE WHEN @description <> '' THEN @descriptionHash ELSE description_hash END,
                score = @score,
                score_reasons_json = @scoreReasonsJson,
                last_recommended_at = @lastRecommendedAt,
@@ -1539,6 +1591,7 @@ function upsertRecommendation(
         )
         .run({
           ...fields,
+          description: fields.description || job.descriptionSnippet || "",
           createdAt: checkedAt,
           firstRecommendedAt: checkedAt,
           status,
