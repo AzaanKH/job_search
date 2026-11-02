@@ -93,3 +93,13 @@ describe("employerExclusion", () => {
     expect(employerExclusion(employerKey, title)).toBe(reason);
   });
 });
+
+describe("Seattle-area location boost", () => {
+  it.each([["Kirkland, WA"], ["US-WA-Bothell"], ["Bellevue, Washington"]])("boosts %s", (location) => {
+    expect(scoreJob("Software Engineer", [location], [], "").reasons).toContain("Seattle-area location");
+  });
+
+  it("does not boost Bellevue, Nebraska", () => {
+    expect(scoreJob("Software Engineer", ["Bellevue, NE"], [], "").reasons).not.toContain("Seattle-area location");
+  });
+});

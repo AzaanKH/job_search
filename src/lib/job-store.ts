@@ -28,6 +28,7 @@ import {
   reevaluateStoredJobs,
 } from "@/lib/job-evaluation";
 import { normalizeEmployerKey } from "@/lib/job-identity";
+import { countLocationAreas, inLocationArea, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
 import type {
   AtsType,
   EligibilityFindingSummary,
@@ -153,6 +154,10 @@ type RecommendationRow = {
   canonical_eligibility_status?: "eligible" | "ineligible" | "unknown" | null;
   canonical_eligibility_json?: string | null;
   canonical_verification_state?: string | null;
+  canonical_locations_json?: string | null;
+  first_seen_at?: number | null;
+  posted_at?: string | null;
+  source_updated_at?: string | null;
 };
 
 type MorningReportRow = RecommendationRow & {
@@ -571,8 +576,12 @@ const RECOMMENDATION_SELECT = `
   SELECT r.*, c.employer AS canonical_employer, c.source_count AS canonical_source_count,
          c.eligibility_status AS canonical_eligibility_status,
          c.eligibility_json AS canonical_eligibility_json,
-         c.verification_state AS canonical_verification_state
+         c.verification_state AS canonical_verification_state,
+         c.locations_json AS canonical_locations_json,
+         j.first_seen_at, j.source_updated_at,
+         COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
   FROM job_recommendations r
+  LEFT JOIN monitored_jobs j ON j.id = r.monitored_job_id
   LEFT JOIN canonical_jobs c ON c.id = r.canonical_job_id`;
 
 // Active recommendations never surface an explicitly ineligible job; unknown
@@ -582,8 +591,13 @@ const VISIBLE_ACTIVE = `(r.status <> 'active' OR c.eligibility_status IS NULL OR
 export function getRecommendations(options: {
   status?: RecommendationStatus;
   limit?: number;
+  area?: LocationArea;
 }) {
-  const limit = boundedLimit(options.limit, 100);
+  const limit = boundedLimit(options.limit, 250);
+  // Location strings need parsing, so an area filter reads every row and
+  // applies the limit afterwards.
+  const area = options.area ?? "all";
+  const queryLimit = area === "all" ? limit : -1;
   const database = getDb();
   let rows: RecommendationRow[];
 
@@ -595,7 +609,7 @@ export function getRecommendations(options: {
          ORDER BY r.score DESC, r.last_recommended_at DESC, r.id DESC
          LIMIT ?`
       )
-      .all(RECOMMENDATION_SCORE_THRESHOLD, limit) as RecommendationRow[];
+      .all(RECOMMENDATION_SCORE_THRESHOLD, queryLimit) as RecommendationRow[];
   } else if (options.status) {
     rows = database
       .prepare(
@@ -604,7 +618,7 @@ export function getRecommendations(options: {
          ORDER BY r.score DESC, r.last_recommended_at DESC, r.id DESC
          LIMIT ?`
       )
-      .all(options.status, limit) as RecommendationRow[];
+      .all(options.status, queryLimit) as RecommendationRow[];
   } else {
     rows = database
       .prepare(
@@ -613,10 +627,30 @@ export function getRecommendations(options: {
          ORDER BY r.last_recommended_at DESC, r.id DESC
          LIMIT ?`
       )
-      .all(limit) as RecommendationRow[];
+      .all(queryLimit) as RecommendationRow[];
   }
 
+  if (area !== "all") {
+    rows = rows.filter((row) => inLocationArea(recommendationLocations(row), area)).slice(0, limit);
+  }
   return rows.map(mapRecommendationRow);
+}
+
+/** How many active recommendations fall in each home area. */
+export function getRecommendationAreaCounts(): LocationAreaCounts {
+  const rows = getDb()
+    .prepare(
+      `SELECT r.location, c.locations_json AS canonical_locations_json
+       FROM job_recommendations r
+       LEFT JOIN canonical_jobs c ON c.id = r.canonical_job_id
+       WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`
+    )
+    .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<Pick<RecommendationRow, "location" | "canonical_locations_json">>;
+  return countLocationAreas(rows.map(recommendationLocations));
+}
+
+function recommendationLocations(row: Pick<RecommendationRow, "location" | "canonical_locations_json">) {
+  return [row.location, ...(row.canonical_locations_json ? parseStringArray(row.canonical_locations_json) : [])];
 }
 
 export function getMorningReportRoles(options: { limit?: number } = {}) {

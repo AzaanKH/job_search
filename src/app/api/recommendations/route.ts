@@ -3,7 +3,8 @@ import {
   parseOptionalNumber,
   parseRecommendationStatus,
 } from "@/lib/api";
-import { getRecommendations } from "@/lib/job-store";
+import { getRecommendationAreaCounts, getRecommendations } from "@/lib/job-store";
+import { parseLocationArea } from "@/lib/location-area";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,9 +15,10 @@ export async function GET(request: Request) {
     const recommendations = getRecommendations({
       status: parseRecommendationStatus(url.searchParams.get("status")),
       limit: parseOptionalNumber(url.searchParams.get("limit")),
+      area: parseLocationArea(url.searchParams.get("area")),
     });
 
-    return Response.json({ recommendations });
+    return Response.json({ recommendations, areaCounts: getRecommendationAreaCounts() });
   } catch (error) {
     return jsonError(error, 400);
   }

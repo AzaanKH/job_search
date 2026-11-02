@@ -128,6 +128,10 @@ export function normalizeLocation(raw: string): NormalizedLocation {
     .replace(/^\s*(us|usa)-([a-z]{2})-(.+)$/, "$3, $2, $1")
     .trim();
 
+  // A city alias only supplies region and country the string does not name
+  // itself ("Bellevue, NE" is Nebraska, "Vancouver, WA" is Washington).
+  let aliasPlace: [string | undefined, string] | undefined;
+
   // Split on the separators boards use between city/region/country parts.
   const parts = cleaned
     .split(/\s*(?:,|\s-\s|\s–\s|\/|\||;)\s*/)
@@ -167,13 +171,17 @@ export function normalizeLocation(raw: string): NormalizedLocation {
     const alias = CITY_ALIASES[part];
     if (alias && !result.city) {
       result.city = alias[0];
-      result.region ??= alias[1];
-      result.country ??= alias[2];
+      aliasPlace = [alias[1], alias[2]];
       continue;
     }
     if (!result.city && part.length > 2 && !REGION_KEYWORDS[part]) {
       result.city = titleCase(part);
     }
+  }
+
+  if (aliasPlace && !result.region) {
+    result.region = aliasPlace[0];
+    result.country ??= aliasPlace[1];
   }
 
   // Disambiguate two-letter codes once the full string is known.

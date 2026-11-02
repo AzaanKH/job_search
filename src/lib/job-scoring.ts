@@ -1,3 +1,4 @@
+import { locationAreasOf } from "@/lib/location-area";
 export const RECOMMENDATION_SCORE_THRESHOLD = 12;
 
 export type JobScoreResult = {
@@ -104,7 +105,7 @@ export function scoreJob(
     reasons.push("Developer tools fit");
   }
 
-  if (/\b(seattle|bellevue|redmond)\b/.test(locationText)) {
+  if (locationAreasOf(locations).seattle) {
     score += 4;
     reasons.push("Seattle-area location");
   } else if (/\b(remote[- ]?(?:us|usa|united states)?|washington|wa)\b/.test(locationText)) {
@@ -232,7 +233,7 @@ export function isOutsideUsLocation(text: string) {
   const normalized = text.toLowerCase();
   if (
     !normalized ||
-    /\b(united states|usa|u\.s\.|remote[- ]?us|seattle|bellevue|redmond|washington|wa|california|ca|illinois|il|new york|ny|texas|tx|florida|fl|colorado|co|massachusetts|ma)\b/.test(
+    /\b(united states|usa|u\.s\.|remote[- ]?us|seattle|bellevue|redmond|kirkland|washington|wa|california|ca|illinois|il|new york|ny|texas|tx|florida|fl|colorado|co|massachusetts|ma)\b/.test(
       normalized
     )
   ) {
