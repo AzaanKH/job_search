@@ -334,6 +334,36 @@ describe("canonical jobs across sources", () => {
       .get() as { n: number };
     expect(openWithoutSources.n).toBe(0);
   });
+
+  it("merges one employer posting an aggregator lists under two portfolio companies", () => {
+    const getro = store.getCompanyForSync(
+      store.upsertCompany({
+        company: "Getro: test collection",
+        careersUrl: "https://api.getro.com/api/v2/collections/1",
+        atsType: "custom",
+        sourceCompanyKey: "getro-test",
+        priority: 3,
+        active: false,
+      }).id
+    )!;
+    const url = "https://careers.example.com/jobs/JR357962/backend-engineer";
+    const listings = [
+      { ...job("getro-7001", url), title: "Backend Engineer, Platform", employer: "Portfolio One" },
+      { ...job("getro-7002", url), title: "Backend Engineer, Platform", employer: "Portfolio Two" },
+    ];
+    for (const at of [22_000, 23_000]) {
+      store.storeCompanyJobs(getro, listings, at, { feedComplete: false, discoverySource: "getro" });
+    }
+
+    const canonicals = getDb()
+      .prepare("SELECT DISTINCT canonical_job_id AS id FROM monitored_jobs WHERE external_job_id IN ('getro-7001', 'getro-7002')")
+      .all() as Array<{ id: number }>;
+    expect(canonicals).toHaveLength(1);
+    const pending = getDb()
+      .prepare("SELECT COUNT(*) AS n FROM job_duplicate_candidates WHERE status = 'pending' AND (left_canonical_job_id = ? OR right_canonical_job_id = ?)")
+      .get(canonicals[0].id, canonicals[0].id) as { n: number };
+    expect(pending.n).toBe(0);
+  });
 });
 
 describe("eligibility gating", () => {

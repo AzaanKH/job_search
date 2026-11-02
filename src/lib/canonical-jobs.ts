@@ -23,7 +23,7 @@ import {
 } from "@/lib/job-identity";
 import { normalizeLocations } from "@/lib/locations";
 
-export const AGGREGATOR_SOURCES = new Set(["simplify", "jobbie", "adzuna", "usajobs"]);
+export const AGGREGATOR_SOURCES = new Set(["simplify", "jobbie", "adzuna", "usajobs", "getro"]);
 
 const USER_STATE_RANK: Record<string, number> = { new: 0, seen: 1, dismissed: 2, applied: 3 };
 const RECOMMENDATION_RANK: Record<string, number> = {
@@ -150,7 +150,10 @@ export function attachSourceJob(
   let created = false;
   let merged = 0;
   let canonicalJobId: number;
-  const strongMatch = (id: number) => [...(matched.get(id) ?? [])].some((kind) => kind !== "url");
+  // An aggregator re-lists employer postings, so a specific posting URL is
+  // the employer's identity there, not a link two requisitions might share.
+  const urlIsStrong = AGGREGATOR_SOURCES.has(row.discovery_source ?? "");
+  const strongMatch = (id: number) => [...(matched.get(id) ?? [])].some((kind) => kind !== "url" || urlIsStrong);
   // A different posting from the same board may join only through a
   // requisition/ATS key (one requisition posted in several locations). A URL
   // match alone would risk merging distinct requisitions, so such a match is

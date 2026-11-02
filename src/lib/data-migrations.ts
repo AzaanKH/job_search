@@ -32,6 +32,26 @@ export function runDataMigrations(database: Database.Database) {
   runOnce(database, "data:strip_escaped_description_markup_v1", () => cleanStoredDescriptions(database));
   // Re-attaching a source used to strand its old canonical, still open.
   runOnce(database, "data:retire_empty_canonicals_v1", () => retireEmptyCanonicals(database));
+  // Getro was not treated as an aggregator, so one employer posting it
+  // listed under two portfolio companies stayed split and flagged.
+  runOnce(database, "data:merge_aggregator_url_duplicates_v1", () => reattachUrlConflicts(database));
+}
+
+function reattachUrlConflicts(database: Database.Database) {
+  const now = Date.now();
+  const sourceIds = database
+    .prepare(
+      `SELECT j.id FROM monitored_jobs j
+       INNER JOIN job_duplicate_candidates d
+         ON j.canonical_job_id IN (d.left_canonical_job_id, d.right_canonical_job_id)
+       WHERE d.status = 'pending' AND d.reasons_json LIKE '%Same application URL%'
+       GROUP BY j.id ORDER BY j.id`
+    )
+    .pluck()
+    .all() as number[];
+  let merged = 0;
+  for (const id of sourceIds) merged += attachSourceJob(database, id, now).merged;
+  return { reattached: sourceIds.length, merged };
 }
 
 function retireEmptyCanonicals(database: Database.Database) {
