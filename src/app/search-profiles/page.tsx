@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export default function SearchProfilesPage() {
   return (
-    <main className="mx-auto max-w-7xl space-y-8 px-6 py-8">
+    <main className="mx-auto max-w-[1680px] space-y-8 px-6 py-8">
       <PageHeader
         title="Search profiles"
         description="Control aggregator queries, locations, freshness, exclusions, and recommendation thresholds without changing code."

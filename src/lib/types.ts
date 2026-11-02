@@ -213,6 +213,10 @@ export type RecommendationSummary = {
   eligibilityStatus?: EligibilityStatus;
   eligibilityFindings?: EligibilityFindingSummary[];
   verificationState?: string;
+  /** Board's posting date (earliest across sources), when it reports one. */
+  postedAt?: string;
+  updatedAt?: string;
+  firstSeenAt?: number;
 };
 
 export type MorningReportRole = {

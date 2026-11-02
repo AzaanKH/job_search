@@ -62,6 +62,15 @@ export type QueueItem = {
   explanation: string;
   notifiedAt?: number;
   clarificationNote?: string;
+  /** Posting details for the reader view. */
+  score: number;
+  scoreReasons: string[];
+  eligibilityFindings: Array<{ rule: string; status: string; reason: string; evidence?: string }>;
+  description: string;
+  department?: string;
+  sourceCount: number;
+  /** Every listed place, for the home-area filter. */
+  locations: string[];
 };
 
 export type DailyQueue = {
@@ -218,7 +227,15 @@ export function readQueue(queueId: number): DailyQueue {
     .prepare(
       `SELECT i.*, c.employer, c.title, c.location, c.user_state, c.availability, c.merged_into_id,
               c.eligibility_status, c.verification_state, c.verified_at, c.primary_source_job_id, j.url,
-              c.source_posted_at, c.first_seen_at, j.source_updated_at
+              c.source_posted_at, c.first_seen_at, j.source_updated_at,
+              c.score, c.score_reasons_json, c.eligibility_json, c.source_count, j.department, c.locations_json,
+              COALESCE(
+                (SELECT r.description FROM job_recommendations r
+                 WHERE r.canonical_job_id = c.id
+                 ORDER BY r.monitored_job_id = c.primary_source_job_id DESC, r.status = 'active' DESC, r.id DESC
+                 LIMIT 1),
+                j.description_snippet, ''
+              ) AS description
        FROM daily_queue_items i
        INNER JOIN canonical_jobs c ON c.id = i.canonical_job_id
        LEFT JOIN monitored_jobs j ON j.id = c.primary_source_job_id
@@ -248,6 +265,13 @@ export function readQueue(queueId: number): DailyQueue {
       source_posted_at: string | null;
       first_seen_at: number;
       source_updated_at: string | null;
+      score: number;
+      score_reasons_json: string;
+      eligibility_json: string | null;
+      source_count: number;
+      department: string | null;
+      description: string;
+      locations_json: string | null;
     }>;
 
   return {
@@ -286,6 +310,13 @@ export function readQueue(queueId: number): DailyQueue {
       explanation: row.explanation,
       notifiedAt: row.notified_at ?? undefined,
       clarificationNote: row.clarification_note ?? undefined,
+      score: row.score,
+      scoreReasons: parseStrings(row.score_reasons_json),
+      eligibilityFindings: row.eligibility_json ? (JSON.parse(row.eligibility_json) as QueueItem["eligibilityFindings"]) : [],
+      description: row.description,
+      department: row.department ?? undefined,
+      sourceCount: row.source_count,
+      locations: [row.location, ...parseStrings(row.locations_json ?? "[]")],
     })),
   };
 }

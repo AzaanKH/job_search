@@ -1877,6 +1877,9 @@ function mapRecommendationRow(row: RecommendationRow): RecommendationSummary {
     eligibilityStatus: row.canonical_eligibility_status ?? undefined,
     eligibilityFindings: parseFindings(row.canonical_eligibility_json ?? null),
     verificationState: row.canonical_verification_state ?? undefined,
+    postedAt: row.posted_at ?? undefined,
+    updatedAt: row.source_updated_at ?? undefined,
+    firstSeenAt: row.first_seen_at ?? undefined,
   };
 }
 

@@ -78,6 +78,9 @@ describe("daily top-match queue", () => {
     expect(first.items).toHaveLength(10);
     expect(first.items[0].explanation).toMatch(/^Fit \d+/);
     expect(first.items[0].explanation).toContain("eligible");
+    // The reader view gets the posting itself, not only the explanation.
+    expect(first.items[0].description).toContain("Build backend APIs");
+    expect(first.items[0].scoreReasons.length).toBeGreaterThan(0);
   });
 
   it("drops applied jobs and returns deferred jobs on schedule", () => {

@@ -6,7 +6,6 @@ import type {
   AtsType,
   MorningReportRole,
   MonitoredCompany,
-  MonitoredJobSummary,
   RecommendationSummary,
   SyncAllResult,
   SyncCompanyResult,
@@ -54,7 +53,6 @@ import {
   Database,
   Download,
   ExternalLink,
-  FileText,
   Loader2,
   MoreHorizontal,
   Plus,
@@ -67,6 +65,8 @@ import { toast } from "sonner";
 import { formatPostingDate } from "@/lib/posting-dates";
 import { cn } from "@/lib/utils";
 import DailyQueuePanel from "./DailyQueuePanel";
+import RecommendationsPanel from "./RecommendationsPanel";
+import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
 
 const emptyCompanyForm = {
   company: "",
@@ -92,18 +92,21 @@ type CompaniesClientProps = {
   initialCompanies: MonitoredCompany[];
   initialMorningReportRoles: MorningReportRole[];
   initialRecommendations: RecommendationSummary[];
-  initialJobs: MonitoredJobSummary[];
-  initialHasMoreJobs: boolean;
-  initialNextJobsOffset: number;
+  initialAreaCounts: LocationAreaCounts;
 };
+
+type RecommendationsResponse = { recommendations: RecommendationSummary[]; areaCounts: LocationAreaCounts };
+
+// Everywhere shows the best-fitting slice; an area shows all of its roles.
+function recommendationsUrl(area: LocationArea) {
+  return `/api/recommendations?status=active&limit=${area === "all" ? 50 : 250}&area=${area}`;
+}
 
 export default function CompaniesClient({
   initialCompanies,
   initialMorningReportRoles,
   initialRecommendations,
-  initialJobs,
-  initialHasMoreJobs,
-  initialNextJobsOffset,
+  initialAreaCounts,
 }: CompaniesClientProps) {
   const [companies, setCompanies] =
     useState<MonitoredCompany[]>(initialCompanies);
@@ -113,11 +116,11 @@ export default function CompaniesClient({
   const [recommendations, setRecommendations] = useState<
     RecommendationSummary[]
   >(initialRecommendations);
-  const [recentJobs, setRecentJobs] =
-    useState<MonitoredJobSummary[]>(initialJobs);
-  const [hasMoreJobs, setHasMoreJobs] = useState(initialHasMoreJobs);
-  const [nextJobsOffset, setNextJobsOffset] = useState(initialNextJobsOffset);
-  const [isFetchedJobsLoading, setIsFetchedJobsLoading] = useState(false);
+  const [areaCounts, setAreaCounts] = useState(initialAreaCounts);
+  // Shared by Today and Matches. The ref holds the latest choice so a slow
+  // response for an earlier area is dropped instead of shown.
+  const [area, setArea] = useState<LocationArea>("all");
+  const areaRef = useRef<LocationArea>("all");
   const [isSeeding, setIsSeeding] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
@@ -129,22 +132,11 @@ export default function CompaniesClient({
   const [companyForm, setCompanyForm] = useState(emptyCompanyForm);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [syncingId, setSyncingId] = useState<number | null>(null);
-  const [jobActionId, setJobActionId] = useState<number | null>(null);
-  const [recentlyAppliedIds, setRecentlyAppliedIds] = useState<number[]>([]);
   const feedbackTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
   );
 
   const activeCompanyCount = companies.filter((company) => company.active).length;
-  const topMorningReportScore = Math.max(
-    1,
-    ...morningReportRoles.map((role) => role.score)
-  );
-  const topRecommendationScore = Math.max(
-    1,
-    ...recommendations.map((recommendation) => recommendation.score)
-  );
-
   useEffect(() => {
     const feedbackTimeouts = feedbackTimeoutsRef.current;
 
@@ -171,40 +163,47 @@ export default function CompaniesClient({
   }, []);
 
   const loadDashboard = useCallback(async () => {
+    const requestedArea = areaRef.current;
     try {
       const [
         companiesResult,
         morningReportResult,
         recommendationsResult,
-        jobsResult,
       ] =
         await Promise.all([
           apiRequest<{ companies: MonitoredCompany[] }>("/api/companies"),
           apiRequest<{ roles: MorningReportRole[] }>(
             "/api/morning-report?limit=500"
           ),
-          apiRequest<{ recommendations: RecommendationSummary[] }>(
-            "/api/recommendations?status=active&limit=50"
-          ),
-          apiRequest<{
-            jobs: MonitoredJobSummary[];
-            hasMore: boolean;
-            nextOffset: number;
-          }>("/api/jobs?limit=25&offset=0"),
+          apiRequest<RecommendationsResponse>(recommendationsUrl(requestedArea)),
         ]);
 
       setCompanies(companiesResult.companies);
       setMorningReportRoles(morningReportResult.roles);
-      setRecommendations(recommendationsResult.recommendations);
-      setRecentJobs(jobsResult.jobs);
-      setHasMoreJobs(jobsResult.hasMore);
-      setNextJobsOffset(jobsResult.nextOffset);
+      if (areaRef.current === requestedArea) {
+        setRecommendations(recommendationsResult.recommendations);
+        setAreaCounts(recommendationsResult.areaCounts);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Unable to load dashboard"
       );
     }
   }, []);
+
+  const handleAreaChange = async (next: LocationArea) => {
+    areaRef.current = next;
+    setArea(next);
+    try {
+      const result = await apiRequest<RecommendationsResponse>(recommendationsUrl(next));
+      // A later choice wins over a slower earlier response.
+      if (areaRef.current !== next) return;
+      setRecommendations(result.recommendations);
+      setAreaCounts(result.areaCounts);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to load matches");
+    }
+  };
 
   const refreshAfterMutation = async () => {
     await loadDashboard();
@@ -355,13 +354,14 @@ export default function CompaniesClient({
     try {
       const result = await apiRequest<{
         rescored: number;
+        promotedRecommendations: number;
         staleRecommendations: number;
       }>("/api/jobs/rescore", {
         method: "POST",
         body: JSON.stringify({ limit: 500 }),
       });
       toast.success(
-        `Rescored ${result.rescored} roles, hid ${result.staleRecommendations} recommendations`
+        `Rescored ${result.rescored} roles, added ${result.promotedRecommendations} and hid ${result.staleRecommendations} recommendations`
       );
       await refreshAfterMutation();
     } catch (error) {
@@ -412,66 +412,15 @@ export default function CompaniesClient({
     }
   };
 
-  const handleJobStatus = async (
-    id: number,
-    status: "seen" | "dismissed" | "applied"
-  ) => {
-    if (status === "applied") {
-      setJobActionId(id);
-    }
-
-    try {
-      await apiRequest(`/api/jobs/${id}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ status }),
-      });
-      toast.success("Role updated");
-      if (status === "applied") {
-        setRecentlyAppliedIds((current) =>
-          current.includes(id) ? current : [...current, id]
-        );
-        scheduleFeedbackReset(`applied-${id}`, () =>
-          setRecentlyAppliedIds((current) => current.filter((entry) => entry !== id))
-        );
-      }
-      await refreshAfterMutation();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to update");
-    } finally {
-      if (status === "applied") {
-        setJobActionId((current) => (current === id ? null : current));
-      }
-    }
-  };
-
-  const handleLoadMoreJobs = async () => {
-    setIsFetchedJobsLoading(true);
-    try {
-      const result = await apiRequest<{
-        jobs: MonitoredJobSummary[];
-        hasMore: boolean;
-        nextOffset: number;
-      }>(`/api/jobs?limit=25&offset=${nextJobsOffset}`);
-
-      setRecentJobs((current) => [...current, ...result.jobs]);
-      setHasMoreJobs(result.hasMore);
-      setNextJobsOffset(result.nextOffset);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to load");
-    } finally {
-      setIsFetchedJobsLoading(false);
-    }
-  };
-
   return (
-    <main className="mx-auto max-w-7xl px-6 py-8">
+    <main className="mx-auto max-w-[1680px] px-6 py-8">
       <div className="mb-8 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">
-            Monitored companies
+            Job matches
           </h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Manage company career boards and fetch roles from supported ATS APIs.
+            Review today&apos;s best roles, browse every match, and manage the company boards they come from.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
@@ -669,10 +618,33 @@ export default function CompaniesClient({
                 More
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuLabel>New-role report</DropdownMenuLabel>
+              <DropdownMenuItem
+                disabled={morningReportRoles.length === 0}
+                onSelect={handleExportMorningReport}
+              >
+                <Download className="h-4 w-4" />
+                Export {morningReportRoles.length} new roles (CSV)
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={isMarkingMorningReport || morningReportRoles.length === 0}
+                onSelect={(event) => {
+                  event.preventDefault();
+                  void handleMarkMorningReportReported();
+                }}
+              >
+                {isMarkingMorningReport ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" />
+                )}
+                Mark them reported
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuLabel>Maintenance</DropdownMenuLabel>
               <DropdownMenuItem
-                disabled={isRescoring || recentJobs.length === 0}
+                disabled={isRescoring}
                 onSelect={(event) => {
                   event.preventDefault();
                   void handleRescore();
@@ -721,204 +693,19 @@ export default function CompaniesClient({
 
       <Tabs defaultValue="queue" className="gap-6">
         <TabsList className="w-full justify-start overflow-x-auto">
-          <TabsTrigger value="queue">Today&apos;s Queue</TabsTrigger>
-          <TabsTrigger value="morning-report">
-            Morning Report
-            <Badge variant="secondary">{morningReportRoles.length}</Badge>
-          </TabsTrigger>
+          <TabsTrigger value="queue">Today</TabsTrigger>
           <TabsTrigger value="recommendations">
-            Recommendations
+            Matches
             <Badge variant="secondary">{recommendations.length}</Badge>
           </TabsTrigger>
           <TabsTrigger value="companies">
             Companies
             <Badge variant="secondary">{`${activeCompanyCount}/${companies.length}`}</Badge>
           </TabsTrigger>
-          <TabsTrigger value="fetched">
-            Fetched Roles
-            <Badge variant="secondary">{recentJobs.length}</Badge>
-          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="queue">
-          <DailyQueuePanel />
-        </TabsContent>
-
-        <TabsContent value="morning-report">
-          <section>
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">
-                  Morning Report
-                </h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  Unreported roles at or above the current recommendation threshold
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">
-                  {morningReportRoles.length} unreported
-                </Badge>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={morningReportRoles.length === 0}
-                  onClick={handleExportMorningReport}
-                >
-                  <Download className="h-4 w-4" />
-                  Export CSV
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    isMarkingMorningReport || morningReportRoles.length === 0
-                  }
-                  onClick={handleMarkMorningReportReported}
-                >
-                  {isMarkingMorningReport ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4" />
-                  )}
-                  Mark Reported
-                </Button>
-              </div>
-            </div>
-
-            {morningReportRoles.length === 0 ? (
-              <EmptyState
-                title="Morning report is clear"
-                description="No unreported roles currently meet the recommendation threshold."
-              />
-            ) : (
-              <div className="divide-y rounded-lg border">
-                {morningReportRoles.map((role) => (
-                  <div
-                    key={role._id}
-                    className="grid gap-4 p-4 lg:grid-cols-[7rem_minmax(0,1fr)_18rem_11rem] lg:items-start"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-end gap-2 lg:block">
-                        <div>
-                          <div className="text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                            Score
-                          </div>
-                          <div className="text-3xl font-bold leading-none tabular-nums">
-                            {role.score}
-                          </div>
-                        </div>
-                        <div className="min-w-24 flex-1 lg:mt-3 lg:min-w-0">
-                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary"
-                              style={{
-                                width: `${getScorePercentage(
-                                  role.score,
-                                  topMorningReportScore
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                          <div className="mt-1 text-xs text-muted-foreground">
-                            {getRecommendationScoreLabel(role.score)}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-muted-foreground">
-                        {role.company}
-                      </div>
-                      <a
-                        href={role.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-1 inline-flex max-w-full items-center gap-1.5 font-medium hover:underline"
-                      >
-                        <span className="truncate">{role.title}</span>
-                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      </a>
-                      <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                        {role.reason}
-                      </p>
-                    </div>
-
-                    <div className="min-w-0 text-sm">
-                      <div className="text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                        Location
-                      </div>
-                      <div className="mt-1 text-muted-foreground">
-                        {role.location}
-                      </div>
-                      <div className="mt-3 text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                        Posted
-                      </div>
-                      <div className="mt-1 font-mono text-xs text-muted-foreground">
-                        {formatPostingDate(role.postedAt) ?? "Not reported"}
-                      </div>
-                      {formatPostingDate(role.updatedAt) ? (
-                        <>
-                          <div className="mt-3 text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                            Updated
-                          </div>
-                          <div className="mt-1 font-mono text-xs text-muted-foreground">
-                            {formatPostingDate(role.updatedAt)}
-                          </div>
-                        </>
-                      ) : null}
-                      <div className="mt-3 text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                        First Seen
-                      </div>
-                      <div className="mt-1 font-mono text-xs text-muted-foreground">
-                        {formatDateTime(role.firstSeenAt)}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2 lg:justify-end">
-                      <Button asChild variant="outline" size="sm">
-                        <a href={role.url} target="_blank" rel="noreferrer">
-                          <ExternalLink className="h-4 w-4" />
-                          Open
-                        </a>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={jobActionId === role.monitoredJobId}
-                        className={cn(
-                          "transition-[transform,box-shadow,background-color,color] duration-300",
-                          recentlyAppliedIds.includes(role.monitoredJobId) &&
-                            "applied-feedback-pop border-emerald-500/60 bg-emerald-500/12 text-emerald-700 shadow-md shadow-emerald-500/15 dark:text-emerald-300"
-                        )}
-                        onClick={() =>
-                          handleJobStatus(role.monitoredJobId, "applied")
-                        }
-                      >
-                        {jobActionId === role.monitoredJobId ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <CheckCircle2
-                            className={cn(
-                              "h-4 w-4",
-                              recentlyAppliedIds.includes(role.monitoredJobId) &&
-                                "applied-feedback-check"
-                            )}
-                          />
-                        )}
-                        {jobActionId === role.monitoredJobId
-                          ? "Applying..."
-                          : recentlyAppliedIds.includes(role.monitoredJobId)
-                            ? "Applied!"
-                            : "Applied"}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <DailyQueuePanel area={area} onAreaChange={(next) => void handleAreaChange(next)} />
         </TabsContent>
 
         <TabsContent value="companies">
@@ -1047,350 +834,15 @@ export default function CompaniesClient({
         </TabsContent>
 
         <TabsContent value="recommendations">
-          <section>
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">
-                  Recommendations
-                </h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  Roles that passed the relevance gate and score threshold
-                </p>
-              </div>
-              <Badge variant="outline">
-                {recommendations.length} shown
-              </Badge>
-            </div>
-
-            {recommendations.length === 0 ? (
-              <EmptyState
-                title="No recommendations yet"
-                description="Run a board sync to score roles from monitored companies."
-              />
-            ) : (
-              <div className="divide-y rounded-lg border">
-                {recommendations.map((recommendation) => (
-                  <div
-                    key={recommendation._id}
-                    className="grid gap-4 p-4 lg:grid-cols-[7rem_minmax(0,1fr)_18rem]"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-end gap-2 lg:block">
-                        <div>
-                          <div className="text-[0.65rem] font-semibold uppercase text-muted-foreground">
-                            Score
-                          </div>
-                          <div className="text-3xl font-bold leading-none tabular-nums">
-                            {recommendation.score}
-                          </div>
-                        </div>
-                        <div className="min-w-24 flex-1 lg:mt-3 lg:min-w-0">
-                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary"
-                              style={{
-                                width: `${getScorePercentage(
-                                  recommendation.score,
-                                  topRecommendationScore
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                          <div className="mt-1 text-xs text-muted-foreground">
-                            {getRecommendationScoreLabel(recommendation.score)}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="flex flex-col gap-1">
-                        <a
-                          href={recommendation.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-w-0 items-center gap-1.5 font-medium hover:underline"
-                        >
-                          <span className="truncate">
-                            {recommendation.title}
-                          </span>
-                          <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-                        </a>
-                        <span className="text-xs text-muted-foreground">
-                          {recommendation.company} - {recommendation.location}
-                        </span>
-                        <EligibilityBadge recommendation={recommendation} />
-                        <span className="text-xs text-muted-foreground">
-                          {recommendation.department ?? recommendation.atsType}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {recommendation.scoreReasons
-                          .slice(0, 3)
-                          .map((reason) => (
-                            <Badge key={reason} variant="secondary">
-                              {reason}
-                            </Badge>
-                          ))}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-start justify-start gap-2 lg:justify-end">
-                      <Dialog>
-                        <DialogTrigger asChild>
-                          <Button variant="outline" size="sm">
-                            <FileText className="h-4 w-4" />
-                            Details
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
-                          <DialogHeader>
-                            <DialogTitle>{recommendation.title}</DialogTitle>
-                            <DialogDescription>
-                              {recommendation.company} -{" "}
-                              {recommendation.location}
-                            </DialogDescription>
-                          </DialogHeader>
-                          <div className="space-y-4">
-                            <div className="flex flex-wrap gap-2">
-                              {recommendation.scoreReasons.map((reason) => (
-                                <Badge key={reason} variant="secondary">
-                                  {reason}
-                                </Badge>
-                              ))}
-                            </div>
-                            <div className="whitespace-pre-wrap rounded-md border bg-muted/30 p-4 text-sm leading-6">
-                              {recommendation.description}
-                            </div>
-                          </div>
-                          <DialogFooter>
-                            <Button asChild variant="outline">
-                              <a
-                                href={recommendation.url}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <ExternalLink className="h-4 w-4" />
-                                Open Posting
-                              </a>
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
-                      </Dialog>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={recommendation.status === "dismissed"}
-                        onClick={() =>
-                          handleJobStatus(
-                            recommendation.monitoredJobId,
-                            "dismissed"
-                          )
-                        }
-                      >
-                        Dismiss
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={
-                          recommendation.status === "applied" ||
-                          jobActionId === recommendation.monitoredJobId
-                        }
-                        className={cn(
-                          "transition-[transform,box-shadow,background-color,color] duration-300",
-                          recentlyAppliedIds.includes(recommendation.monitoredJobId) &&
-                            "applied-feedback-pop border-emerald-500/60 bg-emerald-500/12 text-emerald-700 shadow-md shadow-emerald-500/15 dark:text-emerald-300"
-                        )}
-                        onClick={() =>
-                          handleJobStatus(
-                            recommendation.monitoredJobId,
-                            "applied"
-                          )
-                        }
-                      >
-                        {jobActionId === recommendation.monitoredJobId ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <CheckCircle2
-                            className={cn(
-                              "h-4 w-4",
-                              recentlyAppliedIds.includes(recommendation.monitoredJobId) &&
-                                "applied-feedback-check"
-                            )}
-                          />
-                        )}
-                        {jobActionId === recommendation.monitoredJobId
-                          ? "Applying..."
-                          : recentlyAppliedIds.includes(recommendation.monitoredJobId)
-                            ? "Applied!"
-                            : "Applied"}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <RecommendationsPanel
+            recommendations={recommendations}
+            onChanged={loadDashboard}
+            area={area}
+            areaCounts={areaCounts}
+            onAreaChange={(next) => void handleAreaChange(next)}
+          />
         </TabsContent>
 
-        <TabsContent value="fetched">
-          <section>
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">
-                  Fetched Roles
-                </h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  Recent roles stored from monitored job boards
-                </p>
-              </div>
-              <Badge variant="outline">{recentJobs.length} shown</Badge>
-            </div>
-
-            {isFetchedJobsLoading && recentJobs.length === 0 ? (
-              <LoadingState label="Loading roles..." compact />
-            ) : recentJobs.length === 0 ? (
-              <EmptyState
-                title="No fetched roles yet"
-                description="Run a board sync to fetch public job board roles into the local database."
-              />
-            ) : (
-              <div className="rounded-lg border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Role</TableHead>
-                      <TableHead>Company</TableHead>
-                      <TableHead>Location</TableHead>
-                      <TableHead>Score</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {recentJobs.map((job) => (
-                      <TableRow key={job._id}>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <a
-                              href={job.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                            >
-                              {job.title}
-                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-                            </a>
-                            <span className="text-xs text-muted-foreground">
-                              {job.department ?? job.atsType}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>{job.company}</TableCell>
-                        <TableCell className="max-w-xs whitespace-normal text-muted-foreground">
-                          {job.location}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <span className="font-medium tabular-nums">
-                              {job.score}
-                            </span>
-                            {job.excludedReason ? (
-                              <span className="text-xs text-muted-foreground">
-                                {job.excludedReason}
-                              </span>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              job.status === "new" ? "default" : "outline"
-                            }
-                          >
-                            {job.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={job.status === "seen"}
-                              onClick={() => handleJobStatus(job._id, "seen")}
-                            >
-                              Seen
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={job.status === "dismissed"}
-                              onClick={() =>
-                                handleJobStatus(job._id, "dismissed")
-                              }
-                            >
-                              Dismiss
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={
-                                job.status === "applied" || jobActionId === job._id
-                              }
-                              className={cn(
-                                "transition-[transform,box-shadow,background-color,color] duration-300",
-                                recentlyAppliedIds.includes(job._id) &&
-                                  "applied-feedback-pop border-emerald-500/60 bg-emerald-500/12 text-emerald-700 shadow-md shadow-emerald-500/15 dark:text-emerald-300"
-                              )}
-                              onClick={() =>
-                                handleJobStatus(job._id, "applied")
-                              }
-                            >
-                              {jobActionId === job._id ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : (
-                                <CheckCircle2
-                                  className={cn(
-                                    "h-4 w-4",
-                                    recentlyAppliedIds.includes(job._id) &&
-                                      "applied-feedback-check"
-                                  )}
-                                />
-                              )}
-                              {jobActionId === job._id
-                                ? "Applying..."
-                                : recentlyAppliedIds.includes(job._id)
-                                  ? "Applied!"
-                                  : "Applied"}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                {hasMoreJobs ? (
-                  <div className="flex justify-center border-t p-3">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={isFetchedJobsLoading}
-                      onClick={handleLoadMoreJobs}
-                    >
-                      {isFetchedJobsLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-4 w-4" />
-                      )}
-                      Load More
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </section>
-        </TabsContent>
       </Tabs>
     </main>
   );
@@ -1413,17 +865,6 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   return data as T;
-}
-
-function getScorePercentage(score: number, topScore: number) {
-  return Math.min(100, Math.max(10, Math.round((score / topScore) * 100)));
-}
-
-function getRecommendationScoreLabel(score: number) {
-  if (score >= 20) return "Highest fit";
-  if (score >= 15) return "Strong fit";
-  if (score >= 10) return "Good fit";
-  return "Qualified";
 }
 
 function toMorningReportCsv(roles: MorningReportRole[]) {
@@ -1455,50 +896,6 @@ function formatDateTime(timestamp: number) {
 
 function formatDateForFilename(date: Date) {
   return date.toISOString().slice(0, 10);
-}
-
-function LoadingState({
-  label,
-  compact = false,
-}: {
-  label: string;
-  compact?: boolean;
-}) {
-  return (
-    <div
-      className={
-        compact
-          ? "flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-muted-foreground"
-          : "flex flex-col items-center justify-center py-24 text-muted-foreground"
-      }
-    >
-      <Loader2 className="mb-3 h-6 w-6 animate-spin" />
-      <p className="text-sm">{label}</p>
-    </div>
-  );
-}
-
-function EligibilityBadge({
-  recommendation,
-}: {
-  recommendation: RecommendationSummary;
-}) {
-  if (!recommendation.eligibilityStatus) return null;
-  const detail = (recommendation.eligibilityFindings ?? [])
-    .filter((finding) => finding.status !== "eligible")
-    .map((finding) => `${finding.reason}${finding.evidence ? ` — "${finding.evidence}"` : ""}`)
-    .join("\n");
-  if (recommendation.eligibilityStatus === "eligible") {
-    return <Badge variant="secondary">eligible</Badge>;
-  }
-  return (
-    <Badge
-      variant={recommendation.eligibilityStatus === "ineligible" ? "destructive" : "outline"}
-      title={detail || undefined}
-    >
-      {recommendation.eligibilityStatus === "ineligible" ? "ineligible" : "eligibility unknown"}
-    </Badge>
-  );
 }
 
 function EmptyState({

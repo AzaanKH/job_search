@@ -147,33 +147,6 @@
   }
 }
 
-@keyframes applied-feedback-pop {
-  0% {
-    transform: scale(1);
-  }
-  40% {
-    transform: translateY(-1px) scale(1.04);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes applied-feedback-check {
-  0% {
-    transform: scale(0.7);
-    opacity: 0;
-  }
-  60% {
-    transform: scale(1.18);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
 @layer utilities {
   /* Text that is (or would be) part of a document: resume claims, posting
      requirements. Everything else is the tool's own voice in sans. */
@@ -189,13 +162,5 @@
 
   .sync-feedback-check {
     animation: sync-feedback-check 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .applied-feedback-pop {
-    animation: applied-feedback-pop 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .applied-feedback-check {
-    animation: applied-feedback-check 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }

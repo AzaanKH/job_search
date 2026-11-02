@@ -2,7 +2,8 @@ import { AlertTriangle, CheckCircle2, Clock3, Database, Radar } from "lucide-rea
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getSyncHealth } from "@/lib/job-store";
+import { getSyncHealth, listJobs } from "@/lib/job-store";
+import { FetchedRoles } from "./FetchedRoles";
 import { HealthActions } from "./HealthActions";
 import { PageHeader } from "@/components/PageHeader";
 
@@ -19,10 +20,10 @@ export default function HealthPage() {
   ];
 
   return (
-    <main className="mx-auto max-w-7xl space-y-8 px-6 py-8">
+    <main className="mx-auto max-w-[1680px] space-y-8 px-6 py-8">
       <PageHeader
         title="Sync health"
-        description="Freshness, failures, and scheduled source coverage."
+        description="Freshness, failures, scheduled source coverage, and every role the syncs fetched."
         actions={<HealthActions />}
       />
 
@@ -61,6 +62,18 @@ export default function HealthPage() {
               ))}
             </TableBody>
           </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Fetched roles</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Everything the syncs stored, newest first, including roles that were excluded or scored below the bar.
+          </p>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          <FetchedRoles initial={listJobs({ limit: 25, offset: 0 })} />
         </CardContent>
       </Card>
     </main>

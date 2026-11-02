@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Database, FileText, Send, SlidersHorizontal } from "lucide-react";
+import { Activity, FileText, Inbox, Send, SlidersHorizontal } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { cn } from "@/lib/utils";
 
 const LINKS = [
-  { href: "/companies", label: "Companies", icon: Database },
+  { href: "/companies", label: "Matches", icon: Inbox },
   { href: "/search-profiles", label: "Search profiles", icon: SlidersHorizontal },
   { href: "/resume", label: "Resume", icon: FileText },
   { href: "/applications", label: "Applications", icon: Send },
@@ -18,7 +18,7 @@ export function Navbar() {
   const pathname = usePathname();
   return (
     <nav className="sticky top-0 z-50 border-b bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/70">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-6">
+      <div className="mx-auto flex h-14 max-w-[1680px] items-center justify-between gap-4 px-6">
         <Link href="/companies" className="shrink-0 whitespace-nowrap font-serif text-lg font-semibold tracking-tight">
           Job Search
         </Link>
