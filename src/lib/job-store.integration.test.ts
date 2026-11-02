@@ -299,6 +299,41 @@ describe("canonical jobs across sources", () => {
       .get(Math.min(ids[0].id, ids[1].id), Math.max(ids[0].id, ids[1].id)) as { status: string } | undefined;
     expect(flagged?.status).toBe("pending");
   });
+
+  it("keeps postings that share an apply URL on stable canonicals across syncs", () => {
+    const shared = "https://careers.acme.com/us/en/job/JR100014-EG";
+    const postings = [
+      { ...job("6001", shared), title: "Data Engineer, New Grad" },
+      { ...job("6002", shared), title: "Frontend Engineer, New Grad" },
+    ];
+    const canonicalOf = () =>
+      Object.fromEntries(
+        (getDb()
+          .prepare("SELECT external_job_id AS id, canonical_job_id AS cid FROM monitored_jobs WHERE external_job_id IN ('6001', '6002')")
+          .all() as Array<{ id: string; cid: number }>).map((row) => [row.id, row.cid])
+      );
+    const pendingFlags = () =>
+      (getDb().prepare("SELECT COUNT(*) AS n FROM job_duplicate_candidates WHERE status = 'pending'").get() as { n: number }).n;
+
+    store.storeCompanyJobs(ats, postings, 18_000, { feedComplete: false, discoverySource: "greenhouse" });
+    const first = canonicalOf();
+    const flagsAfterFirst = pendingFlags();
+    expect(first["6001"]).not.toBe(first["6002"]);
+
+    for (const at of [19_000, 20_000, 21_000]) {
+      store.storeCompanyJobs(ats, postings, at, { feedComplete: false, discoverySource: "greenhouse" });
+    }
+    expect(canonicalOf()).toEqual(first);
+    expect(pendingFlags()).toBe(flagsAfterFirst);
+    const openWithoutSources = getDb()
+      .prepare(
+        `SELECT COUNT(*) AS n FROM canonical_jobs c
+         WHERE c.merged_into_id IS NULL AND c.availability = 'open'
+           AND NOT EXISTS (SELECT 1 FROM monitored_jobs j WHERE j.canonical_job_id = c.id)`
+      )
+      .get() as { n: number };
+    expect(openWithoutSources.n).toBe(0);
+  });
 });
 
 describe("eligibility gating", () => {
@@ -456,3 +491,47 @@ function job(externalJobId: string, url: string): FetchedJob {
     scoreReasons: ["Backend/service engineering"],
   };
 }
+
+describe("sync history retention", () => {
+  it("prunes old runs but keeps what the health page counts", async () => {
+    const store = await import("./job-store");
+    const { getDb } = await import("./db");
+    const day = 86_400_000;
+    const now = 100 * day;
+    const insert = getDb().prepare(
+      "INSERT INTO sync_runs (created_at, started_at, company_id, company, source_type, status) VALUES (?, ?, ?, 'x', 'greenhouse', ?)"
+    );
+    const runs: Array<[number, number | null, string]> = [
+      [10 * day, 1, "success"],
+      [20 * day, 1, "success"],
+      [30 * day, 1, "failed"],
+      [95 * day, 1, "success"],
+      [10 * day, 2, "success"],
+      [20 * day, 2, "failed"],
+      [21 * day, 2, "failed"],
+      [10 * day, 3, "failed"],
+      [10 * day, null, "success"],
+    ];
+    const ids = [1, 2, 3].map(
+      (n) => store.upsertCompany({ company: `Retention ${n}`, careersUrl: `https://boards.greenhouse.io/retention${n}`, atsType: "greenhouse", sourceCompanyKey: `retention${n}`, priority: 1 }).id
+    );
+    for (const [at, companyId, status] of runs) insert.run(at, at, companyId && ids[companyId - 1], status);
+
+    expect(store.pruneSyncHistory(now, 30)).toBe(4);
+    const left = getDb()
+      .prepare("SELECT company_id AS id, started_at / ? AS d, status FROM sync_runs WHERE company_id IN (?, ?, ?) OR company_id IS NULL ORDER BY company_id, d")
+      .all(day, ...ids)
+      .map((row) => {
+        const { id, ...rest } = row as { id: number; d: number; status: string };
+        return { c: ids.indexOf(id) + 1, ...rest };
+      });
+    expect(left).toEqual([
+      { c: 1, d: 95, status: "success" },
+      // Failures since the last success still count as consecutive.
+      { c: 2, d: 10, status: "success" },
+      { c: 2, d: 20, status: "failed" },
+      { c: 2, d: 21, status: "failed" },
+      { c: 3, d: 10, status: "failed" },
+    ]);
+  });
+});

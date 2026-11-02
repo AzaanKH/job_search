@@ -1119,6 +1119,32 @@ export function finishSyncRun(
     );
 }
 
+/**
+ * Drops runs older than `keepDays`, except each company's latest success and
+ * everything after it, which the health page counts as consecutive failures.
+ */
+export function pruneSyncHistory(now = Date.now(), keepDays = 30) {
+  return getDb()
+    .prepare(
+      `DELETE FROM sync_runs
+       WHERE started_at < ?
+         AND (company_id IS NULL OR started_at < (
+           SELECT MAX(s.started_at) FROM sync_runs s
+           WHERE s.company_id = sync_runs.company_id AND s.status = 'success'
+         ))`
+    )
+    .run(now - keepDays * 86_400_000).changes;
+}
+
+/** Folds the write-ahead log back into the database file and shrinks it. */
+export function checkpointDatabase() {
+  return getDb().pragma("wal_checkpoint(TRUNCATE)", { simple: false }) as Array<{
+    busy: number;
+    log: number;
+    checkpointed: number;
+  }>;
+}
+
 export function getCompanyOpenJobCount(companyId: number) {
   return (
     getDb()

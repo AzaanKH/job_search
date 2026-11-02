@@ -150,8 +150,19 @@ export function attachSourceJob(
   let created = false;
   let merged = 0;
   let canonicalJobId: number;
-  const ordered = [...matched.keys()].sort((a, b) => a - b);
   const strongMatch = (id: number) => [...(matched.get(id) ?? [])].some((kind) => kind !== "url");
+  // A different posting from the same board may join only through a
+  // requisition/ATS key (one requisition posted in several locations). A URL
+  // match alone would risk merging distinct requisitions, so such a match is
+  // only flagged and never chosen as the target.
+  const urlConflicts: number[] = [];
+  const ordered = [...matched.keys()]
+    .sort((a, b) => a - b)
+    .filter((id) => {
+      if (strongMatch(id) || sourceCompatibleWithCanonical(database, row, id)) return true;
+      urlConflicts.push(id);
+      return false;
+    });
 
   if (ordered.length === 0) {
     canonicalJobId = insertCanonical(database, row, now);
@@ -168,18 +179,7 @@ export function attachSourceJob(
       }
     }
   }
-
-  // A different posting from the same board may join only through a
-  // requisition/ATS key (one requisition posted in several locations). A URL
-  // match alone would risk merging distinct requisitions.
-  if (
-    !created &&
-    !strongMatch(canonicalJobId) &&
-    !sourceCompatibleWithCanonical(database, row, canonicalJobId)
-  ) {
-    const conflicting = canonicalJobId;
-    canonicalJobId = insertCanonical(database, row, now);
-    created = true;
+  for (const conflicting of urlConflicts) {
     flagDuplicate(database, conflicting, canonicalJobId, 100, ["Same application URL as a different posting on the same board"], now);
   }
 
@@ -196,6 +196,9 @@ export function attachSourceJob(
 
   linkRecommendation(database, row.id, canonicalJobId, now);
   refreshCanonicalJob(database, canonicalJobId, now);
+  // The source may have left a canonical that now has no sources.
+  const previous = row.canonical_job_id ? resolveCanonicalId(database, row.canonical_job_id) : null;
+  if (previous && previous !== canonicalJobId) refreshCanonicalJob(database, previous, now);
 
   let flagged = 0;
   if (options.flagDuplicates) flagged = flagSimilarCanonicals(database, canonicalJobId, now);
@@ -218,7 +221,10 @@ export function refreshCanonicalJob(database: Database.Database, canonicalJobId:
   const sources = database
     .prepare("SELECT * FROM monitored_jobs WHERE canonical_job_id = ? ORDER BY id")
     .all(canonicalJobId) as SourceRow[];
-  if (sources.length === 0) return;
+  if (sources.length === 0) {
+    retireEmptyCanonical(database, canonicalJobId, now);
+    return;
+  }
 
   const primary = choosePrimarySource(sources);
   // Availability is independent of human state: an applied job can still close.
@@ -295,6 +301,26 @@ export function refreshCanonicalJob(database: Database.Database, canonicalJobId:
       verifiedAt: verified?.verified_at ?? null,
       verificationEvidence: verified?.verification_evidence ?? null,
     });
+}
+
+/**
+ * A canonical whose sources all moved elsewhere no longer names a posting.
+ * Close it and drop its pending review pairs, which compared nothing real.
+ */
+export function retireEmptyCanonical(database: Database.Database, canonicalJobId: number, now: number) {
+  database
+    .prepare(
+      `UPDATE canonical_jobs
+       SET availability = 'closed', closed_at = COALESCE(closed_at, ?), source_count = 0, updated_at = ?
+       WHERE id = ? AND merged_into_id IS NULL AND availability <> 'closed'`
+    )
+    .run(now, now, canonicalJobId);
+  return database
+    .prepare(
+      `DELETE FROM job_duplicate_candidates
+       WHERE status = 'pending' AND (left_canonical_job_id = ? OR right_canonical_job_id = ?)`
+    )
+    .run(canonicalJobId, canonicalJobId).changes;
 }
 
 export function mergeCanonicalJobs(

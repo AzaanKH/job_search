@@ -2,6 +2,7 @@ import { loadEnvConfig } from "@next/env";
 import { discoverPostingContacts } from "../src/lib/contacts";
 import { DISCOVERY_SOURCES, syncDiscoverySources, type DiscoverySource } from "../src/lib/discovery-sync";
 import { syncActiveCompanies, syncDueCompanies } from "../src/lib/job-board-sync";
+import { checkpointDatabase, pruneSyncHistory } from "../src/lib/job-store";
 import { runDescriptionEnrichment, verifyPriorityListings } from "../src/lib/listing-verification";
 import { syncJobTracker } from "../src/lib/tracker-sync";
 
@@ -54,6 +55,9 @@ async function main() {
 
   const tracker = await syncJobTracker();
   process.stdout.write(`${JSON.stringify({ tracker }, null, 2)}\n`);
+
+  const maintenance = { prunedSyncRuns: pruneSyncHistory(), checkpoint: checkpointDatabase()[0] };
+  process.stdout.write(`${JSON.stringify({ maintenance }, null, 2)}\n`);
 
   if (directFailed) process.exitCode = 1;
 }

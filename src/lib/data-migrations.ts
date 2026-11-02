@@ -4,7 +4,7 @@
 
 import type Database from "better-sqlite3";
 import { getCandidateProfile } from "@/lib/candidate-profile";
-import { attachSourceJob, refreshCanonicalJob, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
+import { attachSourceJob, refreshCanonicalJob, retireEmptyCanonical, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { reevaluateStoredJobs } from "@/lib/job-evaluation";
 import { scoreJob } from "@/lib/job-scoring";
@@ -27,6 +27,23 @@ export function runDataMigrations(database: Database.Database) {
   runOnce(database, "data:full_recommendation_descriptions_v1", () => queueTruncatedDescriptions(database));
   // Requisition ids reused across distinct postings had merged them.
   runOnce(database, "data:split_requisition_merges_v1", () => splitMisgroupedCanonicals(database));
+  // Re-attaching a source used to strand its old canonical, still open.
+  runOnce(database, "data:retire_empty_canonicals_v1", () => retireEmptyCanonicals(database));
+}
+
+function retireEmptyCanonicals(database: Database.Database) {
+  const now = Date.now();
+  const ids = database
+    .prepare(
+      `SELECT c.id FROM canonical_jobs c
+       WHERE c.merged_into_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM monitored_jobs j WHERE j.canonical_job_id = c.id)`
+    )
+    .pluck()
+    .all() as number[];
+  let droppedFlags = 0;
+  for (const id of ids) droppedFlags += retireEmptyCanonical(database, id, now);
+  return { retired: ids.length, droppedFlags };
 }
 
 /**

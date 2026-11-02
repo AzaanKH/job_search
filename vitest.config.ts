@@ -7,6 +7,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: ["./vitest.setup.ts"],
     // Vendored Jobbie CLI tests run under node:test, not Vitest.
     exclude: ["**/node_modules/**", ".tools/**"],
     coverage: { reporter: ["text", "html"] },
