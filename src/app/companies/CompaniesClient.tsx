@@ -38,26 +38,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CompanyList, isSupportedAts } from "./CompanyList";
 import { Textarea } from "@/components/ui/textarea";
 import {
   CheckCircle2,
   Database,
   Download,
-  ExternalLink,
   Loader2,
   MoreHorizontal,
   Plus,
-  Power,
-  PowerOff,
   RefreshCw,
   Sprout,
 } from "lucide-react";
@@ -77,16 +67,6 @@ const emptyCompanyForm = {
   priority: "2",
   notes: "",
 };
-
-function isSupportedAts(atsType: AtsType) {
-  return (
-    atsType === "greenhouse" ||
-    atsType === "lever" ||
-    atsType === "ashby" ||
-    atsType === "workday" ||
-    atsType === "smartrecruiters"
-  );
-}
 
 type CompaniesClientProps = {
   initialCompanies: MonitoredCompany[];
@@ -715,121 +695,13 @@ export default function CompaniesClient({
               description="Seed the initial list to start monitoring public ATS boards."
             />
           ) : (
-            <div className="rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Company</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Priority</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Notes</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {companies
-                    .slice()
-                    .sort(
-                      (a, b) =>
-                        a.priority - b.priority ||
-                        a.company.localeCompare(b.company)
-                    )
-                    .map((company) => (
-                      <TableRow key={company._id}>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <a
-                              href={company.careersUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                            >
-                              {company.company}
-                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-                            </a>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {company.sourceCompanyKey}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <Badge variant="outline">{company.atsType}</Badge>
-                            {company.atsSlug ? (
-                              <span className="font-mono text-xs text-muted-foreground">
-                                {company.atsSlug}
-                              </span>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell>{company.priority}</TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <Badge
-                              variant={company.active ? "secondary" : "outline"}
-                            >
-                              {company.active ? "Active" : "Paused"}
-                            </Badge>
-                            {company.lastCheckedAt ? (
-                              <span className="text-xs text-muted-foreground">
-                                Checked{" "}
-                                {new Date(
-                                  company.lastCheckedAt
-                                ).toLocaleString()}
-                              </span>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell className="max-w-sm whitespace-normal text-muted-foreground">
-                          {company.notes ?? ""}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-2">
-                            {isSupportedAts(company.atsType) ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={
-                                  !company.active || syncingId === company._id
-                                }
-                                onClick={() => handleSyncCompany(company._id)}
-                              >
-                                {syncingId === company._id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="h-4 w-4" />
-                                )}
-                                Sync
-                              </Button>
-                            ) : null}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={updatingId === company._id}
-                              onClick={() =>
-                                handleToggleActive(
-                                  company._id,
-                                  !company.active
-                                )
-                              }
-                            >
-                              {updatingId === company._id ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : company.active ? (
-                                <PowerOff className="h-4 w-4" />
-                              ) : (
-                                <Power className="h-4 w-4" />
-                              )}
-                              {company.active ? "Pause" : "Enable"}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                </TableBody>
-              </Table>
-            </div>
+            <CompanyList
+              companies={companies}
+              syncingId={syncingId}
+              updatingId={updatingId}
+              onSync={(id) => void handleSyncCompany(id)}
+              onToggleActive={(id, active) => void handleToggleActive(id, active)}
+            />
           )}
         </TabsContent>
 

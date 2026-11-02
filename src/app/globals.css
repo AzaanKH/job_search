@@ -5,6 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  /* Stronger than the default ease-out, so responses (press, enter) land fast. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-public-sans), ui-sans-serif, system-ui, sans-serif;

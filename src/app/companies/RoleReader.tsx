@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
+import { ProofMark, type ProofMarkStatus } from "@/components/ProofMark";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { Button } from "@/components/ui/button";
 import { postingDateLabels } from "@/lib/posting-dates";
 import { LOCATION_AREAS, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
@@ -59,7 +61,7 @@ const SECTION_TITLES: Record<PostingSectionKind, string> = {
   preferred: "Nice to have",
 };
 
-const FINDING_MARKS: Record<string, { status: MarkStatus; label: string }> = {
+const FINDING_MARKS: Record<string, { status: ProofMarkStatus; label: string }> = {
   eligible: { status: "pass", label: "Meets requirement" },
   unknown: { status: "query", label: "Unconfirmed" },
   ineligible: { status: "fail", label: "Not eligible" },
@@ -321,9 +323,9 @@ function Reader({
               {role.scoreReasons.map((reason) => (
                 <li key={reason} className="flex items-start gap-2">
                   {CONCERN_REASONS.has(reason) ? (
-                    <Mark status="query" label="Counts against" />
+                    <ProofMark status="query" label="Counts against" />
                   ) : (
-                    <Mark status="pass" label="Counts for" />
+                    <ProofMark status="pass" label="Counts for" />
                   )}
                   <span>{reason}</span>
                 </li>
@@ -345,7 +347,7 @@ function Reader({
                   const mark = FINDING_MARKS[finding.status] ?? FINDING_MARKS.unknown;
                   return (
                     <li key={`${finding.rule}-${findingIndex}`} className="flex items-start gap-2">
-                      <Mark status={mark.status} label={mark.label} />
+                      <ProofMark status={mark.status} label={mark.label} />
                       <span>
                         {finding.reason}
                         {finding.evidence ? (
@@ -440,23 +442,12 @@ export function LocationAreaFilter({
   onChange: (area: LocationArea) => void;
 }) {
   return (
-    <div role="group" aria-label="Location" className="inline-flex rounded-md border p-0.5 text-sm">
-      {LOCATION_AREAS.map((area) => (
-        <button
-          key={area}
-          type="button"
-          aria-pressed={value === area}
-          onClick={() => onChange(area)}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-            value === area ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-          )}
-        >
-          {AREA_LABELS[area]}
-          <span className="tabular-nums opacity-75">{counts[area]}</span>
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      label="Location"
+      value={value}
+      segments={LOCATION_AREAS.map((area) => ({ value: area, label: AREA_LABELS[area], count: counts[area] }))}
+      onChange={onChange}
+    />
   );
 }
 
@@ -469,37 +460,11 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-type MarkStatus = "pass" | "query" | "fail" | "none";
-
-const MARKS: Record<MarkStatus, { glyph: ReactNode; className: string }> = {
-  pass: { glyph: <Check className="h-3.5 w-3.5" strokeWidth={2.5} />, className: "text-approved" },
-  query: { glyph: "?", className: "text-pending" },
-  fail: { glyph: <X className="h-3.5 w-3.5" strokeWidth={2.5} />, className: "text-rejected" },
-  none: { glyph: "–", className: "text-muted-foreground" },
-};
-
-function Mark({ status, label, className }: { status: MarkStatus; label?: string; className?: string }) {
-  const mark = MARKS[status];
-  return (
-    <span
-      className={cn(
-        "inline-flex h-5 w-5 shrink-0 items-center justify-center font-serif text-base font-bold leading-none",
-        mark.className,
-        className
-      )}
-      title={label}
-    >
-      <span aria-hidden="true">{mark.glyph}</span>
-      {label ? <span className="sr-only">{label}</span> : null}
-    </span>
-  );
-}
-
 function EligibilityMark({ status, className }: { status?: string; className?: string }) {
-  if (status === "eligible") return <Mark status="pass" label="Eligible" className={className} />;
-  if (status === "ineligible") return <Mark status="fail" label="Not eligible" className={className} />;
-  if (status === "unknown") return <Mark status="query" label="Eligibility unconfirmed" className={className} />;
-  return <Mark status="none" label="Eligibility not checked" className={className} />;
+  if (status === "eligible") return <ProofMark status="pass" label="Eligible" className={className} />;
+  if (status === "ineligible") return <ProofMark status="fail" label="Not eligible" className={className} />;
+  if (status === "unknown") return <ProofMark status="query" label="Eligibility unconfirmed" className={className} />;
+  return <ProofMark status="none" label="Eligibility not checked" className={className} />;
 }
 
 function postingAge(role: ReaderRole) {

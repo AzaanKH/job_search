@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
+import { ProofMark } from "@/components/ProofMark";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ApplicationRecord, OutcomeEventType } from "@/lib/applications";
+import { cn } from "@/lib/utils";
 import type { FunnelDimension, FunnelGroup, FunnelReport, Rate } from "@/lib/funnel-analytics";
 import type { OutreachThread } from "@/lib/outreach";
 
@@ -19,6 +21,19 @@ const DIMENSIONS: Array<{ value: FunnelDimension; label: string }> = [
   { value: "outreach", label: "Outreach" },
 ];
 const OUTCOMES: OutcomeEventType[] = ["screening", "interview", "offer", "rejection", "withdrawal"];
+const EVENT_LABELS: Record<string, string> = {
+  submitted: "Applied",
+  screening: "Screen",
+  interview: "Interview",
+  offer: "Offer",
+  rejection: "Rejected",
+  withdrawal: "Withdrew",
+};
+const EVENT_TONES: Record<string, string> = {
+  offer: "text-approved",
+  rejection: "text-rejected",
+  withdrawal: "text-muted-foreground",
+};
 
 export default function ApplicationsClient() {
   const [dimension, setDimension] = useState<FunnelDimension>("source");
@@ -97,18 +112,9 @@ export default function ApplicationsClient() {
             {report ? <p className="mt-0.5 max-w-3xl text-xs text-muted-foreground">{report.attribution}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {DIMENSIONS.map((option) => (
-              <Button
-                key={option.value}
-                size="sm"
-                variant={dimension === option.value ? "default" : "outline"}
-                onClick={() => setDimension(option.value)}
-              >
-                {option.label}
-              </Button>
-            ))}
-            <label className="flex items-center gap-1 text-xs text-muted-foreground">
-              since
+            <SegmentedControl label="Group funnel by" value={dimension} segments={DIMENSIONS} onChange={setDimension} />
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              Since
               <Input type="date" value={since} onChange={(event) => setSince(event.target.value)} className="h-8 w-36" />
             </label>
             {loading ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : null}
@@ -146,7 +152,7 @@ export default function ApplicationsClient() {
                 </Table>
               </div>
               <ul className="space-y-1 text-xs text-muted-foreground">
-                <li>Rates use every submitted application as the denominator; brackets are 95% intervals.</li>
+                <li>Rates use every submitted application as the denominator. Hover a rate for its 95% interval.</li>
                 {report.notes.map((note) => (
                   <li key={note}>{note}</li>
                 ))}
@@ -159,17 +165,19 @@ export default function ApplicationsClient() {
       {due.length ? (
         <section className="space-y-3">
           <h2 className="text-lg font-semibold tracking-tight">Follow-ups due</h2>
-          <ul className="divide-y rounded-lg border text-sm">
+          <ul className="divide-y rounded-lg border bg-card text-sm">
             {due.map((thread) => (
-              <li key={thread.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-                <div>
-                  <span className="font-medium">{thread.contact.name ?? thread.contact.email}</span>
-                  <span className="text-muted-foreground">
-                    {" "}
-                    · {thread.job?.title} at {thread.job?.employer} · sent {thread.lastSentAt ? new Date(thread.lastSentAt).toLocaleDateString() : ""}
-                  </span>
+              <li key={thread.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="font-medium">{thread.contact.name ?? thread.contact.email}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {thread.job ? `${thread.job.title}, ${thread.job.employer}` : "Role not linked"}
+                    {thread.lastSentAt ? `. Last sent ${shortDate(thread.lastSentAt)}` : ""}
+                  </div>
                 </div>
-                <Badge variant="destructive">due {thread.followUpAt ? new Date(thread.followUpAt).toLocaleDateString() : ""}</Badge>
+                {thread.followUpAt ? (
+                  <span className="text-xs font-medium text-pending tabular-nums">Due {shortDate(thread.followUpAt)}</span>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -178,9 +186,17 @@ export default function ApplicationsClient() {
       ) : null}
 
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold tracking-tight">Applications ({applications.length})</h2>
-        {applications.length === 0 ? null : (
-          <ul className="divide-y rounded-lg border">
+        <h2 className="flex items-baseline gap-2 text-lg font-semibold tracking-tight">
+          Applications <span className="text-sm font-normal text-muted-foreground tabular-nums">{applications.length}</span>
+        </h2>
+        {applications.length === 0 ? (
+          loading ? null : (
+            <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+              Roles you mark applied in Today or Matches show up here.
+            </p>
+          )
+        ) : (
+          <ul className="divide-y rounded-lg border bg-card">
             {applications.map((application) => (
               <ApplicationRow
                 key={application.id}
@@ -203,9 +219,7 @@ function FunnelRow({ group, emphasized }: { group: FunnelGroup; emphasized: bool
       <TableCell>
         <span className="capitalize">{group.label}</span>
         {group.lowSample && !emphasized ? (
-          <Badge variant="outline" className="ml-2" title="Fewer than 5 applications">
-            small sample
-          </Badge>
+          <ProofMark status="query" label="Small sample: fewer than 5 applications" className="ml-1 align-middle" />
         ) : null}
       </TableCell>
       <TableCell className="text-right tabular-nums">{group.submitted}</TableCell>
@@ -244,9 +258,6 @@ function RateCell({ value }: { value: Rate }) {
   return (
     <span className="tabular-nums" title={`95% interval ${pct(value.low)}–${pct(value.high)}`}>
       {pct(value.rate)} <span className="text-xs text-muted-foreground">({value.count})</span>
-      <span className="block text-[10px] text-muted-foreground">
-        [{pct(value.low)}–{pct(value.high)}]
-      </span>
     </span>
   );
 }
@@ -264,30 +275,61 @@ function ApplicationRow({
 }) {
   const [type, setType] = useState<OutcomeEventType>("screening");
   const [date, setDate] = useState("");
+  // Events present on first render are history; later ones were just logged.
+  const [seenEvents] = useState(() => new Set(application.events.map((event) => event.id)));
+  const facts = [
+    ["Source", application.discoverySource],
+    ["Role type", application.roleCategory?.replace(/_/g, " ")],
+    ["Resume", application.resumeVariantId],
+    ["Channel", application.applicationChannel],
+    ["Outreach", application.outreachThreads ? String(application.outreachThreads) : undefined],
+  ].filter((fact): fact is [string, string] => !!fact[1]);
+  const outcomes = application.events.filter((event) => event.eventType !== "submitted");
   return (
-    <li className="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+    <li className="grid gap-3 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
       <div className="min-w-0">
-        <div className="font-medium">{application.title}</div>
-        <div className="text-xs text-muted-foreground">
-          {application.employer} · applied {application.submittedAt ? new Date(application.submittedAt).toLocaleDateString() : "date unknown"} ·
-          source {application.discoverySource ?? "not recorded"} · {application.roleCategory ?? "role type not recorded"} · resume{" "}
-          {application.resumeVariantId ?? "not recorded"}
-          {application.applicationChannel ? ` · via ${application.applicationChannel}` : ""}
-          {application.outreachThreads ? ` · ${application.outreachThreads} outreach` : ""}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-1">
-          {application.events.map((event) => (
-            <Badge key={event.id} variant={event.eventType === "rejection" ? "destructive" : event.eventType === "offer" ? "default" : "secondary"}>
-              {event.eventType} {new Date(event.occurredAt).toLocaleDateString()}
-              {event.source !== "user" ? ` · ${event.source}` : ""}
-              {event.eventType !== "submitted" ? (
-                <button type="button" className="ml-1" aria-label="Delete outcome" onClick={() => void onDelete(application.id, event.id)}>
+        <div className="font-medium leading-snug">{application.title}</div>
+        <div className="text-sm text-muted-foreground">{application.employer}</div>
+        <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+          <div className="flex gap-1.5">
+            <dt className="text-muted-foreground">Applied</dt>
+            <dd className={cn("tabular-nums", !application.submittedAt && "text-pending")}>
+              {application.submittedAt ? shortDate(application.submittedAt) : "Date not set"}
+            </dd>
+          </div>
+          {facts.map(([label, value]) => (
+            <div key={label} className="flex gap-1.5">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {outcomes.length ? (
+          <ol className="mt-3 flex flex-wrap items-center gap-1.5 text-xs" aria-label="Outcomes">
+            {outcomes.map((event) => (
+              <li
+                key={event.id}
+                className={cn(
+                  "group inline-flex items-center gap-1 rounded-full border bg-background py-0.5 pl-2.5 pr-1.5",
+                  !seenEvents.has(event.id) &&
+                    "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-200 motion-safe:ease-out"
+                )}
+              >
+                <span className={cn("font-medium", EVENT_TONES[event.eventType])}>{EVENT_LABELS[event.eventType] ?? event.eventType}</span>
+                <span className="text-muted-foreground tabular-nums">{shortDate(event.occurredAt)}</span>
+                {event.source !== "user" ? <span className="text-muted-foreground">from {event.source}</span> : null}
+                <button
+                  type="button"
+                  aria-label={`Delete ${EVENT_LABELS[event.eventType] ?? event.eventType} outcome`}
+                  onClick={() => void onDelete(application.id, event.id)}
+                  className="rounded-full p-0.5 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+                >
                   <X className="h-3 w-3" />
                 </button>
-              ) : null}
-            </Badge>
-          ))}
-        </div>
+              </li>
+            ))}
+          </ol>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <select
@@ -298,12 +340,12 @@ function ApplicationRow({
         >
           {OUTCOMES.map((outcome) => (
             <option key={outcome} value={outcome}>
-              {outcome}
+              {EVENT_LABELS[outcome]}
             </option>
           ))}
         </select>
         <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="h-8 w-36" aria-label="Date" />
-        <Button size="sm" onClick={() => void onLog(application.id, type, date)}>
+        <Button size="sm" variant="outline" onClick={() => void onLog(application.id, type, date)}>
           <Plus className="h-4 w-4" /> Log
         </Button>
         {application.submittedAt ? null : (
@@ -319,6 +361,10 @@ function ApplicationRow({
       </div>
     </li>
   );
+}
+
+function shortDate(timestamp: number) {
+  return new Date(timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function pct(value: number) {
