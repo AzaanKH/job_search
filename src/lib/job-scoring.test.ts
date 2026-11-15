@@ -36,6 +36,34 @@ describe("scoreJob", () => {
     expect(result.excludedReason).toBeUndefined();
   });
 
+  it.each([
+    "Summer 2027 AI Engineering Internship",
+    "Machine Learning Intern (Masters) - Summer 2027",
+    "ML Engineer Intern",
+  ])("recognizes technical AI/ML titles without department metadata: %s", (title) => {
+    const result = scoreJob(
+      title,
+      ["Bellevue, WA"],
+      [],
+      "Build backend APIs and developer tools in Python with automated testing and cloud infrastructure."
+    );
+    expect(result.excludedReason).toBeUndefined();
+    expect(result.score).toBeGreaterThanOrEqual(RECOMMENDATION_SCORE_THRESHOLD);
+  });
+
+  it.each(["AI Trainer", "AI Marketing Intern", "Machine Learning Recruiter"])(
+    "keeps non-engineering AI roles excluded: %s",
+    (title) => {
+      expect(scoreJob(title, ["Seattle, WA"], [], "Work with AI tools").excludedReason).toBeDefined();
+    }
+  );
+
+  it("still excludes senior AI engineering roles", () => {
+    expect(scoreJob("Senior AI Engineer", ["Seattle, WA"], [], "Python backend services").excludedReason).toBe(
+      "Seniority level excluded"
+    );
+  });
+
   it("does not treat Software Engineer II as Engineer I", () => {
     const result = scoreJob("Software Engineer II", ["Remote US"], ["Engineering"], "Build services in Java");
     expect(result.reasons).not.toContain("Early-career level");
