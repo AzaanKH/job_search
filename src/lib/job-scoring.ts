@@ -27,7 +27,9 @@ export function scoreJob(
   const isEngineeringRole =
     /\b(software|swe|sde|backend|back-end|full[- ]?stack|platform|infrastructure|cloud|devops|site reliability|sre|systems?|data engineer|developer tools?)\b/.test(
       roleGateText
-    ) || /\b(engineering|technology|technical)\b/.test(departmentText);
+    ) ||
+    /\b(ai|artificial intelligence|machine learning|ml)[ -]+(engineer(?:ing)?|developer|intern(?:ship)?)\b/.test(roleGateText) ||
+    /\b(engineering|technology|technical)\b/.test(departmentText);
 
   if (!isEngineeringRole) {
     return excluded(0, "Non-engineering role", "no engineering role signal");
