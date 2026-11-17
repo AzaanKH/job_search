@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, FileText, Inbox, Send, SlidersHorizontal } from "lucide-react";
+import { Activity, FileText, Inbox, Send, SlidersHorizontal, UserRound } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { cn } from "@/lib/utils";
 
@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/companies", label: "Matches", icon: Inbox },
   { href: "/search-profiles", label: "Search profiles", icon: SlidersHorizontal },
   { href: "/resume", label: "Resume", icon: FileText },
+  { href: "/profile", label: "Profile", icon: UserRound },
   { href: "/applications", label: "Applications", icon: Send },
   { href: "/health", label: "Sync health", icon: Activity },
 ];

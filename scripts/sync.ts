@@ -4,13 +4,14 @@ import { DISCOVERY_SOURCES, syncDiscoverySources, type DiscoverySource } from ".
 import { syncActiveCompanies, syncDueCompanies } from "../src/lib/job-board-sync";
 import { checkpointDatabase, pruneSyncHistory } from "../src/lib/job-store";
 import { runDescriptionEnrichment, verifyPriorityListings } from "../src/lib/listing-verification";
+import { collectSyncDigest, digestAreaFromEnv, digestMessage, showDesktopNotification } from "../src/lib/sync-digest";
 import { syncJobTracker } from "../src/lib/tracker-sync";
 
 loadEnvConfig(process.cwd());
 
 // Usage:
 //   npm run sync [-- --full] [--no-discovery] [--sources=simplify,adzuna]
-//                [--enrich=40] [--verify=25] [--no-direct] [--no-contacts]
+//                [--enrich=40] [--verify=25] [--no-direct] [--no-contacts] [--no-notify]
 async function main() {
   const full = process.argv.includes("--full");
   const skipDiscovery = process.argv.includes("--no-discovery");
@@ -55,6 +56,14 @@ async function main() {
 
   const tracker = await syncJobTracker();
   process.stdout.write(`${JSON.stringify({ tracker }, null, 2)}\n`);
+
+  // New matches since the last run, announced once (SYNC_NOTIFY_AREA).
+  const notifyArea = process.argv.includes("--no-notify") ? null : digestAreaFromEnv();
+  if (notifyArea) {
+    const digest = collectSyncDigest(notifyArea);
+    const notified = digest.roles.length ? await showDesktopNotification(digestMessage(digest)) : false;
+    process.stdout.write(`${JSON.stringify({ digest: { area: digest.area, newMatches: digest.roles.length, notified } }, null, 2)}\n`);
+  }
 
   const maintenance = { prunedSyncRuns: pruneSyncHistory(), checkpoint: checkpointDatabase()[0] };
   process.stdout.write(`${JSON.stringify({ maintenance }, null, 2)}\n`);

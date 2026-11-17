@@ -56,7 +56,10 @@ import { formatPostingDate } from "@/lib/posting-dates";
 import { cn } from "@/lib/utils";
 import DailyQueuePanel from "./DailyQueuePanel";
 import RecommendationsPanel from "./RecommendationsPanel";
+import TodayStrip from "./TodayStrip";
+import type { TodaySummary } from "@/lib/today-summary";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
+import { DEFAULT_MATCH_AGE_DAYS } from "@/lib/posting-dates";
 
 const emptyCompanyForm = {
   company: "",
@@ -73,13 +76,16 @@ type CompaniesClientProps = {
   initialMorningReportRoles: MorningReportRole[];
   initialRecommendations: RecommendationSummary[];
   initialAreaCounts: LocationAreaCounts;
+  initialToday: TodaySummary;
 };
 
 type RecommendationsResponse = { recommendations: RecommendationSummary[]; areaCounts: LocationAreaCounts };
 
 // Everywhere shows the best-fitting slice; an area shows all of its roles.
-function recommendationsUrl(area: LocationArea) {
-  return `/api/recommendations?status=active&limit=${area === "all" ? 50 : 250}&area=${area}`;
+type MatchFilter = { area: LocationArea; maxAgeDays: number | undefined };
+
+function recommendationsUrl({ area, maxAgeDays }: MatchFilter) {
+  return `/api/recommendations?status=active&limit=${area === "all" ? 50 : 250}&area=${area}&maxAgeDays=${maxAgeDays ?? "any"}`;
 }
 
 export default function CompaniesClient({
@@ -87,6 +93,7 @@ export default function CompaniesClient({
   initialMorningReportRoles,
   initialRecommendations,
   initialAreaCounts,
+  initialToday,
 }: CompaniesClientProps) {
   const [companies, setCompanies] =
     useState<MonitoredCompany[]>(initialCompanies);
@@ -97,10 +104,12 @@ export default function CompaniesClient({
     RecommendationSummary[]
   >(initialRecommendations);
   const [areaCounts, setAreaCounts] = useState(initialAreaCounts);
+  const [today, setToday] = useState(initialToday);
   // Shared by Today and Matches. The ref holds the latest choice so a slow
   // response for an earlier area is dropped instead of shown.
-  const [area, setArea] = useState<LocationArea>("all");
-  const areaRef = useRef<LocationArea>("all");
+  const [filter, setFilter] = useState<MatchFilter>({ area: "all", maxAgeDays: DEFAULT_MATCH_AGE_DAYS });
+  const filterRef = useRef(filter);
+  const area = filter.area;
   const [isSeeding, setIsSeeding] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
@@ -143,7 +152,7 @@ export default function CompaniesClient({
   }, []);
 
   const loadDashboard = useCallback(async () => {
-    const requestedArea = areaRef.current;
+    const requested = filterRef.current;
     try {
       const [
         companiesResult,
@@ -155,12 +164,18 @@ export default function CompaniesClient({
           apiRequest<{ roles: MorningReportRole[] }>(
             "/api/morning-report?limit=500"
           ),
-          apiRequest<RecommendationsResponse>(recommendationsUrl(requestedArea)),
+          apiRequest<RecommendationsResponse>(recommendationsUrl(requested)),
         ]);
+      // The strip is a convenience; a failure there must not block the lists.
+      void apiRequest<TodaySummary>(
+        `/api/today?timezone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`
+      )
+        .then(setToday)
+        .catch(() => undefined);
 
       setCompanies(companiesResult.companies);
       setMorningReportRoles(morningReportResult.roles);
-      if (areaRef.current === requestedArea) {
+      if (filterRef.current === requested) {
         setRecommendations(recommendationsResult.recommendations);
         setAreaCounts(recommendationsResult.areaCounts);
       }
@@ -171,13 +186,14 @@ export default function CompaniesClient({
     }
   }, []);
 
-  const handleAreaChange = async (next: LocationArea) => {
-    areaRef.current = next;
-    setArea(next);
+  const handleFilterChange = async (change: Partial<MatchFilter>) => {
+    const next = { ...filterRef.current, ...change };
+    filterRef.current = next;
+    setFilter(next);
     try {
       const result = await apiRequest<RecommendationsResponse>(recommendationsUrl(next));
       // A later choice wins over a slower earlier response.
-      if (areaRef.current !== next) return;
+      if (filterRef.current !== next) return;
       setRecommendations(result.recommendations);
       setAreaCounts(result.areaCounts);
     } catch (error) {
@@ -671,6 +687,8 @@ export default function CompaniesClient({
         </div>
       </div>
 
+      <TodayStrip summary={today} />
+
       <Tabs defaultValue="queue" className="gap-6">
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="queue">Today</TabsTrigger>
@@ -685,7 +703,7 @@ export default function CompaniesClient({
         </TabsList>
 
         <TabsContent value="queue">
-          <DailyQueuePanel area={area} onAreaChange={(next) => void handleAreaChange(next)} />
+          <DailyQueuePanel area={area} onAreaChange={(next) => void handleFilterChange({ area: next })} />
         </TabsContent>
 
         <TabsContent value="companies">
@@ -711,7 +729,9 @@ export default function CompaniesClient({
             onChanged={loadDashboard}
             area={area}
             areaCounts={areaCounts}
-            onAreaChange={(next) => void handleAreaChange(next)}
+            onAreaChange={(next) => void handleFilterChange({ area: next })}
+            maxAgeDays={filter.maxAgeDays}
+            onMaxAgeChange={(next) => void handleFilterChange({ maxAgeDays: next })}
           />
         </TabsContent>
 

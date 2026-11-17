@@ -6,6 +6,9 @@ import {
   listCompanies,
 } from "@/lib/job-store";
 
+import { DEFAULT_MATCH_AGE_DAYS } from "@/lib/posting-dates";
+import { getTodaySummary } from "@/lib/today-summary";
+
 export const dynamic = "force-dynamic";
 
 export default function CompaniesPage() {
@@ -16,8 +19,10 @@ export default function CompaniesPage() {
       initialRecommendations={getRecommendations({
         status: "active",
         limit: 50,
+        maxAgeDays: DEFAULT_MATCH_AGE_DAYS,
       })}
-      initialAreaCounts={getRecommendationAreaCounts()}
+      initialAreaCounts={getRecommendationAreaCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
+      initialToday={getTodaySummary()}
     />
   );
 }

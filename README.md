@@ -23,6 +23,8 @@ Keep personal settings and credentials in `.env.local`, which Git ignores. Resta
 | `JOB_SEARCH_DB_PATH` | `./data/job-search.sqlite`; keeps the existing local catalog. |
 | `QUEUE_TIMEZONE` | `America/Los_Angeles` for Pacific time. Use an IANA timezone; daylight saving time is handled automatically. The website passes your browser's timezone, which takes precedence over this server default. |
 | `QUEUE_SIZE` | `10` roles per daily review queue. Try `5` for fewer applications or `15` if you can review more. The supported range is 1–50; it does not limit jobs fetched or the number of companies. |
+| `DAILY_APPLICATION_GOAL` | `5`. The daily application target shown at the top of the dashboard. |
+| `LAN_DEV_ORIGINS` | Blank unless you run `npm run dev:lan` to open the app from another device at home, such as a phone. List the addresses you open it from (`192.168.1.20,desktop.local`). The app has no sign-in, so use this only on a network you trust. |
 | `JOBBIE_CLI` | Absolute path to Jobbie's `jobbie.mjs` file, not an API key or a shell command. Optional. |
 | `CANDIDATE_PROFILE_SEED_PATH` | `./application-profile.local.json`. Seeds the candidate profile on first use; later changes must be saved through `/api/candidate-profile`. |
 | `PYTHON_BIN` | Python executable path, or leave blank to use `python` on Windows / `python3` elsewhere. Resume PDF export needs `python -m pip install reportlab`. |
@@ -52,16 +54,27 @@ Alternatively, upstream's `npx jobbie@latest install` installs its agent skill u
 
 1. Open `http://localhost:3000`. **Companies** is the main dashboard. Your existing companies and jobs are kept in SQLite.
 2. In the **Companies** tab, inspect which employers are active. **Add Company** adds another board; **Sync** refreshes one employer. **Sync Boards** refreshes all active boards. On **Sync Health**, use **Sync Due Boards** for the smaller scheduled batch and **Run Discovery** for listing feeds and configured aggregators. `npm run sync` runs both from the terminal.
-3. Review **Today's Queue** for the day's highest-ranked eligible roles. Open a role to recheck its availability, use **Tailor** for a resume variant, and mark **Applied** only after submitting on the employer's website. **Defer 3d**, **Dismiss**, and **Clarify** record your decisions. **Recommendations** also shows roles whose eligibility needs review; a short queue can mean fewer eligible matches, not a setup failure.
-4. **Resume**: upload your resume, check and approve the extracted text, then review and approve the evidence. Tailoring uses approved evidence. Create and export a variant when it is ready.
-5. **Search Profiles** controls Adzuna/USAJOBS queries, locations, exclusions, and freshness. Those searches require the matching credentials; these profiles do not change the direct company list or Simplify feeds.
-6. **Applications** records submitted applications and subsequent screening, interview, offer, rejection, or withdrawal events. **Sync Health** shows source errors and freshness.
+3. The strip at the top shows the day at a glance: applications against a daily goal (`DAILY_APPLICATION_GOAL`, default 5), matches that arrived since yesterday, and applications with no recorded outcome after two weeks.
+4. Review **Today** for the day's highest-ranked eligible roles. Open a role to recheck its availability, use **Prepare** to line up the resume and a note to a contact, and mark **Applied** only after submitting on the employer's website. **Defer 3 days**, **Dismiss**, and **Clarify** record your decisions. **Matches** also shows roles whose eligibility needs review; a short queue can mean fewer eligible matches, not a setup failure.
+5. **Matches** is ordered for triage, not by fit score alone: fit, how recent the posting is, an explicit intern or early-career signal, confirmed eligibility, technologies your approved resume evidence names, and what you dismissed before. The reader shows why a role moved. Clear the list from the keyboard: `J`/`K` move, `O` opens the posting, `A` marks applied, `P` opens Prepare, `X` dismisses. `S`, `F`, `L`, and `C` dismiss with a reason (too senior, wrong focus, wrong location, not this company); the same reasons are under the arrow beside **Dismiss**. A stated reason lowers similar roles: "not this company" lowers that employer's other roles, and a title word that keeps appearing in dismissed roles (and never in ones you applied to) lowers roles that share it. **Clear old postings** dismisses every match posted more than 30 days ago, and the Dismiss menu can dismiss every match at one employer; both offer Undo.
+6. **Prepare** (`/prepare/<job id>`) puts the steps between finding a role and submitting it on one page: how the posting's requirements line up with your approved evidence, a one-click tailored resume with its PDF check, saved contacts with an outreach draft, and the application itself. A match at an employer where you have a saved contact says so.
+7. **Resume**: upload your resume, check and approve the extracted text, then review and approve the evidence. Tailoring uses approved evidence. Create and export a variant when it is ready.
+8. **Search Profiles** controls Adzuna/USAJOBS queries, locations, exclusions, and freshness. Those searches require the matching credentials; these profiles do not change the direct company list or Simplify feeds.
+9. **Applications** records submitted applications and subsequent screening, interview, offer, rejection, or withdrawal events. **Sync Health** shows source errors and freshness.
 
-Candidate eligibility is separate from search profiles. Education, graduation, internship availability, work authorization, and experience should reflect your actual situation. These fields currently have an API rather than a website editor: read `GET /api/candidate-profile`, edit its `profile` object, and save `{ "profile": ... }` with `PUT /api/candidate-profile`. Saving re-evaluates open jobs. A seed file only initializes a profile; editing it does not overwrite an existing profile.
+Candidate eligibility is separate from search profiles. Education, graduation, internship availability, work authorization, and experience should reflect your actual situation. Edit them on **Profile** (`/profile`); saving creates a new version and re-evaluates open jobs. The same data is available through `GET`/`PUT /api/candidate-profile`. A seed file only initializes a profile; editing it does not overwrite an existing profile.
 
 ## Sources
 
 Direct synchronization supports Greenhouse, Lever, Ashby, Workday, and SmartRecruiters. Custom sources attempt Workable and Recruitee feeds first, then parse standard `JobPosting` JSON-LD from career pages. Other custom providers can work when their public pages expose structured job data.
+
+Microsoft, Starbucks, Google, and Apple run their own careers sites and are read as searches: the company's careers URL is the search page, and its query parameters are the filters. Edit that URL on **Companies** to change the query or location.
+
+- Starbucks (`apply.starbucks.com/careers?query=...&location=...`) runs the same system as Microsoft and is read the same way.
+- Microsoft (`apply.careers.microsoft.com/careers?query=...&location=...`) uses the site's JSON API. It throttles, so requests are paced and a first sync takes several minutes.
+- Google (`google.com/about/careers/applications/jobs/results?location=...&target_level=...`) and Apple (`jobs.apple.com/en-us/search?location=...`) are read from the data embedded in the results page. If either site changes its page format, the sync fails with a message saying so instead of reporting zero jobs.
+- Full postings are fetched only for titles that scoring does not already rule out, and only once per posting.
+- Meta's careers site rejects automated requests, so it stays a manual career page.
 
 Optional discovery sources:
 
@@ -110,7 +123,7 @@ Open **Outreach** on a role in Today's Queue:
 
 Open `/applications`:
 
-- Log screening, interview, offer, rejection, and withdrawal events with their dates. Events are timestamped history, so the path through the funnel can be reconstructed. Applications made outside the queue can be logged through `POST /api/applications` with their real submission date.
+- Record a screen, interview, or rejection with one click (offer and withdrawal are under **More**); leave the date empty for today. Filter by Waiting, In progress, or Closed, and search by company or role. Events are timestamped history, so the path through the funnel can be reconstructed. Applications made outside the queue can be logged through `POST /api/applications` with their real submission date.
 - Attribution: one application per canonical job, so duplicates across boards never inflate counts. **Source** is the board that surfaced the job first. **Role type** and **resume variant** are frozen at submission.
 - The funnel groups by source, role type, resume variant, channel, or outreach. It shows rates against all submitted applications with 95% intervals, sample sizes, small-sample flags, open and stale (30+ days quiet) counts, median days to interview, and median days to first response.
 - Applications recorded before history was kept have no submission date and are excluded from timing until you set one (**Set applied date**).
@@ -124,6 +137,10 @@ Open `/applications`:
 - Priority 1 boards are due every 2 hours, priority 2 every 6 hours, and priorities 3–5 every 12 hours.
 - Jobs are only closed after two consecutive complete syncs fail to see them. Filtered, truncated, and search-based fetches never count misses.
 - Empty or implausibly small feeds are recorded as anomalies and do not modify stored jobs.
+- A board that keeps failing is retried less often: each further failure doubles the wait from the last attempt, up to three days, and one success resets it. Syncing a single company from **Companies** ignores the wait.
+- After a sync, new matches in your area raise a Windows desktop notification (`SYNC_NOTIFY_AREA`: `seattle`, `washington`, `all`, or `off`; `--no-notify` skips it). The first run only records a starting point.
+- **Matches** hides postings older than 60 days by default; change **Posted** to see older ones.
+- Similar roles from one employer with no shared posting id wait under **Possible duplicates** on Sync Health, where you merge them or keep them apart.
 
 ### Job tracker connection
 
