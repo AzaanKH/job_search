@@ -217,6 +217,12 @@ export type RecommendationSummary = {
   postedAt?: string;
   updatedAt?: string;
   firstSeenAt?: number;
+  /** Triage order for active matches (see match-rank); higher comes first. */
+  rank?: number;
+  /** Why the rank differs from the fit score, in plain words. */
+  rankNotes?: string[];
+  /** Saved contacts at this employer. */
+  contactCount?: number;
 };
 
 export type MorningReportRole = {

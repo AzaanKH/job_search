@@ -1,5 +1,6 @@
 import { jsonError, parseId, readJson } from "@/lib/api";
 import { applyQueueAction, type QueueAction } from "@/lib/daily-queue";
+import { parseDismissReason } from "@/lib/dismiss-reasons";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,7 +26,7 @@ function parseQueueAction(body: Record<string, unknown>): QueueAction {
         },
       };
     case "dismiss":
-      return { type: "dismiss" };
+      return { type: "dismiss", reason: parseDismissReason(body.reason) };
     case "defer":
       return { type: "defer", untilDate: String(body.untilDate ?? "") };
     case "clarify":

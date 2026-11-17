@@ -550,6 +550,21 @@ describe("roles without a description", () => {
     store.storeCompanyJobs(company, [{ ...full, description: undefined, descriptionHash: undefined }], 22_000, { feedComplete: false });
     expect(recommendation("sparse-2")?.description).toBe(full.description);
   });
+
+  it("keeps judging eligibility on the stored posting when a later sync has no text", () => {
+    // The requirement sits past the 800-character snippet.
+    const description = `${"Build backend APIs and distributed services in Go on AWS. ".repeat(20)}Minimum qualifications: 8+ years of professional software engineering experience.`;
+    const full = { ...job("sparse-3", "https://sparse.example.com/jobs/3"), description };
+    const status = () =>
+      getDb()
+        .prepare("SELECT eligibility_status AS status FROM monitored_jobs WHERE external_job_id = 'sparse-3'")
+        .get() as { status: string };
+    store.storeCompanyJobs(company, [full], 23_000, { feedComplete: false });
+    const first = status().status;
+    store.storeCompanyJobs(company, [{ ...full, description: undefined }], 24_000, { feedComplete: false });
+    expect(first).toBe("ineligible");
+    expect(status().status).toBe("ineligible");
+  });
 });
 
 function job(externalJobId: string, url: string): FetchedJob {
@@ -606,5 +621,45 @@ describe("sync history retention", () => {
       { c: 2, d: 21, status: "failed" },
       { c: 3, d: 10, status: "failed" },
     ]);
+  });
+});
+
+describe("failing board backoff", () => {
+  it("doubles the wait after each failure and resets on success", async () => {
+    const store = await import("./job-store");
+    const { getDb } = await import("./db");
+    const hour = 3_600_000;
+    const start = 1_000 * hour;
+    const id = store.upsertCompany({
+      company: "Backoff Co",
+      careersUrl: "https://boards.greenhouse.io/backoffco",
+      atsType: "greenhouse",
+      sourceCompanyKey: "backoffco",
+      priority: 1,
+    }).id;
+    const insert = getDb().prepare(
+      "INSERT INTO sync_runs (created_at, started_at, company_id, company, source_type, status) VALUES (?, ?, ?, 'Backoff Co', 'greenhouse', ?)"
+    );
+    const due = (now: number) => store.listDueSupportedCompanies(now, 250).some((company) => company._id === id);
+
+    expect(due(start)).toBe(true);
+    insert.run(start, start, id, "failed");
+    // One failure waits the board's normal 2-hour interval.
+    expect(due(start + hour)).toBe(false);
+    expect(due(start + 2 * hour)).toBe(true);
+
+    insert.run(start + 2 * hour, start + 2 * hour, id, "anomaly");
+    insert.run(start + 6 * hour, start + 6 * hour, id, "failed");
+    // Three failures: 8 hours from the last attempt.
+    expect(due(start + 13 * hour)).toBe(false);
+    expect(due(start + 14 * hour)).toBe(true);
+
+    for (let n = 0; n < 12; n += 1) insert.run(start + (7 + n) * hour, start + (7 + n) * hour, id, "failed");
+    const last = start + 18 * hour;
+    expect(due(last + store.MAX_FAILURE_BACKOFF_MS - 1)).toBe(false);
+    expect(due(last + store.MAX_FAILURE_BACKOFF_MS)).toBe(true);
+
+    insert.run(last + hour, last + hour, id, "success");
+    expect(store.listFailureStreaks().has(id)).toBe(false);
   });
 });

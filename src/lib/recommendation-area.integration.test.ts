@@ -55,6 +55,24 @@ describe("recommendations by home area", () => {
     expect(seattle.map((role) => role.location)).toEqual(["Bellevue, WA"]);
   });
 
+  it("hides postings older than the chosen age", () => {
+    const later = Date.now() + 45 * 86_400_000;
+    expect(store.getRecommendations({ status: "active", limit: 10, maxAgeDays: 60, now: later })).toHaveLength(5);
+    expect(store.getRecommendations({ status: "active", limit: 10, maxAgeDays: 30, now: later })).toHaveLength(0);
+    expect(store.getRecommendationAreaCounts({ maxAgeDays: 30, now: later })).toEqual({ all: 0, washington: 0, seattle: 0 });
+  });
+
+  it("reports matches that are new since the last digest, once", async () => {
+    const { collectSyncDigest, digestMessage } = await import("./sync-digest");
+    const start = Date.now() - 60_000;
+    // The first run only sets the marker; the existing backlog is not news.
+    expect(collectSyncDigest("washington", start).roles).toEqual([]);
+    const digest = collectSyncDigest("washington", Date.now() + 1000);
+    expect(digest.roles.map((role) => role.location)).toEqual(["Bellevue, WA", "Spokane, WA"]);
+    expect(digestMessage(digest).title).toBe("2 new matches in Washington");
+    expect(collectSyncDigest("washington", Date.now() + 2000).roles).toEqual([]);
+  });
+
   it("counts every active recommendation per area", () => {
     expect(store.getRecommendationAreaCounts()).toEqual({ all: 5, washington: 2, seattle: 1 });
   });
