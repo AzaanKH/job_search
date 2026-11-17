@@ -1,4 +1,5 @@
 export { htmlToText } from "@/lib/html-text";
+import { detectBigEmployer, fetchBigEmployerJobs } from "@/lib/big-employer-boards";
 import { htmlToText } from "@/lib/html-text";
 import {
   listActiveSupportedCompanies,
@@ -989,6 +990,30 @@ async function fetchCustomJobs(
   company: MonitoredCompany,
   options: { detailFetchLimit: number; feed?: FeedCompleteness }
 ): Promise<FetchedJob[]> {
+  const bigEmployer = detectBigEmployer(company.careersUrl);
+  if (bigEmployer) {
+    // The careers URL is a search with filters, never the whole board.
+    if (options.feed) markIncomplete(options.feed, `${company.company} fetch is a filtered search`);
+    // Detail pages are slow and paced, so a posting whose description is
+    // already stored is not fetched again; its stored score is kept.
+    const known = new Map<string, KnownJobForSync | undefined>();
+    const storedDetail = (id: string) => {
+      if (!known.has(id)) known.set(id, listKnownJobsForSyncCandidates(company._id, [id])[0]);
+      const job = known.get(id);
+      return job?.descriptionHash ? job : undefined;
+    };
+    const jobs = await fetchBigEmployerJobs(bigEmployer, company.careersUrl, {
+      detailFetchLimit: options.detailFetchLimit,
+      hasStoredDetail: (id) => !!storedDetail(id),
+      fetchPage: (url) =>
+        fetchWithRetry(url, { headers: { Accept: "text/html,application/json", "User-Agent": "Mozilla/5.0" } }),
+    });
+    return normalizeGenericJobs(jobs, company.careersUrl).map((job) => {
+      const stored = storedDetail(job.externalJobId);
+      return stored && !job.description ? applyCachedDetail(job, stored) : job;
+    });
+  }
+
   const provider = detectCustomProvider(company.careersUrl);
   const hosted = await fetchHostedBoardJobs(provider, company, options);
   if (hosted) return normalizeGenericJobs(hosted, company.careersUrl);
