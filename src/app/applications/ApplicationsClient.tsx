@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Loader2, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronDown, Loader2, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { ProofMark } from "@/components/ProofMark";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ApplicationRecord, OutcomeEventType } from "@/lib/applications";
@@ -20,7 +21,20 @@ const DIMENSIONS: Array<{ value: FunnelDimension; label: string }> = [
   { value: "channel", label: "Channel" },
   { value: "outreach", label: "Outreach" },
 ];
-const OUTCOMES: OutcomeEventType[] = ["screening", "interview", "offer", "rejection", "withdrawal"];
+/** One click each; the rarer outcomes sit in the More menu. */
+const QUICK_OUTCOMES: OutcomeEventType[] = ["screening", "interview", "rejection"];
+const MORE_OUTCOMES: OutcomeEventType[] = ["offer", "withdrawal"];
+const QUIET_AFTER_DAYS = 30;
+
+type Stage = "waiting" | "active" | "closed";
+type StageFilter = Stage | "all";
+
+/** Waiting: no reply yet. Active: a screen or interview, no final answer. Closed: offer, rejection, or withdrawal. */
+function stageOf(application: ApplicationRecord): Stage {
+  const types = new Set(application.events.map((event) => event.eventType));
+  if (types.has("offer") || types.has("rejection") || types.has("withdrawal")) return "closed";
+  return types.has("screening") || types.has("interview") ? "active" : "waiting";
+}
 const EVENT_LABELS: Record<string, string> = {
   submitted: "Applied",
   screening: "Screen",
@@ -42,6 +56,8 @@ export default function ApplicationsClient() {
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [due, setDue] = useState<OutreachThread[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [stage, setStage] = useState<StageFilter>("waiting");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -71,8 +87,24 @@ export default function ApplicationsClient() {
   const logOutcome = async (applicationId: number, type: OutcomeEventType, date: string) => {
     try {
       const occurredAt = date ? new Date(`${date}T12:00:00`).getTime() : Date.now();
-      await request(`/api/applications/${applicationId}/events`, { method: "POST", body: JSON.stringify({ type, occurredAt }) });
-      toast.success(`Recorded ${type}`);
+      const before = new Set(applications.find((entry) => entry.id === applicationId)?.events.map((event) => event.id));
+      const { application } = await request<{ application: ApplicationRecord }>(`/api/applications/${applicationId}/events`, {
+        method: "POST",
+        body: JSON.stringify({ type, occurredAt }),
+      });
+      const created = application.events.find((event) => !before.has(event.id));
+      toast.success(`${EVENT_LABELS[type]} recorded for ${application.employer}`, {
+        action: created
+          ? {
+              label: "Undo",
+              onClick: () => {
+                void request(`/api/applications/${applicationId}/events?eventId=${created.id}`, { method: "DELETE" })
+                  .then(load)
+                  .catch(() => toast.error("Unable to undo"));
+              },
+            }
+          : undefined,
+      });
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to record outcome");
@@ -102,6 +134,20 @@ export default function ApplicationsClient() {
       toast.error(error instanceof Error ? error.message : "Unable to delete outcome");
     }
   };
+
+  const stageCounts = useMemo(() => {
+    const counts = { waiting: 0, active: 0, closed: 0 };
+    for (const application of applications) counts[stageOf(application)] += 1;
+    return counts;
+  }, [applications]);
+  const visible = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return applications.filter(
+      (application) =>
+        (stage === "all" || stageOf(application) === stage) &&
+        (!needle || `${application.employer} ${application.title}`.toLowerCase().includes(needle))
+    );
+  }, [applications, search, stage]);
 
   return (
     <div className="space-y-10">
@@ -189,15 +235,45 @@ export default function ApplicationsClient() {
         <h2 className="flex items-baseline gap-2 text-lg font-semibold tracking-tight">
           Applications <span className="text-sm font-normal text-muted-foreground tabular-nums">{applications.length}</span>
         </h2>
+        {applications.length ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              label="Show applications"
+              value={stage}
+              onChange={setStage}
+              segments={[
+                { value: "waiting", label: "Waiting", count: stageCounts.waiting },
+                { value: "active", label: "In progress", count: stageCounts.active },
+                { value: "closed", label: "Closed", count: stageCounts.closed },
+                { value: "all", label: "All", count: applications.length },
+              ]}
+            />
+            <label className="relative">
+              <span className="sr-only">Search applications</span>
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Company or role"
+                className="h-8 w-52 pl-8"
+              />
+            </label>
+          </div>
+        ) : null}
         {applications.length === 0 ? (
           loading ? null : (
             <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
               Roles you mark applied in Today or Matches show up here.
             </p>
           )
+        ) : visible.length === 0 ? (
+          <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+            {search.trim() ? "No application matches that search." : "Nothing here yet."}
+          </p>
         ) : (
           <ul className="divide-y rounded-lg border bg-card">
-            {applications.map((application) => (
+            {visible.map((application) => (
               <ApplicationRow
                 key={application.id}
                 application={application}
@@ -273,8 +349,11 @@ function ApplicationRow({
   onDelete: (applicationId: number, eventId: number) => Promise<void>;
   onSetSubmitted: (applicationId: number, date: string) => Promise<void>;
 }) {
-  const [type, setType] = useState<OutcomeEventType>("screening");
   const [date, setDate] = useState("");
+  const [now] = useState(() => Date.now());
+  const lastActivity = application.events.at(-1)?.occurredAt ?? application.submittedAt;
+  const quietDays = lastActivity ? Math.floor((now - lastActivity) / 86_400_000) : undefined;
+  const quiet = stageOf(application) !== "closed" && quietDays !== undefined && quietDays >= QUIET_AFTER_DAYS;
   // Events present on first render are history; later ones were just logged.
   const [seenEvents] = useState(() => new Set(application.events.map((event) => event.id)));
   const facts = [
@@ -303,6 +382,7 @@ function ApplicationRow({
               <dd>{value}</dd>
             </div>
           ))}
+          {quiet ? <div className="text-pending tabular-nums">Quiet for {quietDays} days</div> : null}
         </dl>
         {outcomes.length ? (
           <ol className="mt-3 flex flex-wrap items-center gap-1.5 text-xs" aria-label="Outcomes">
@@ -331,23 +411,34 @@ function ApplicationRow({
           </ol>
         ) : null}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          value={type}
-          onChange={(event) => setType(event.target.value as OutcomeEventType)}
-          className="h-8 rounded-md border bg-transparent px-2 text-sm"
-          aria-label="Outcome"
-        >
-          {OUTCOMES.map((outcome) => (
-            <option key={outcome} value={outcome}>
-              {EVENT_LABELS[outcome]}
-            </option>
-          ))}
-        </select>
-        <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="h-8 w-36" aria-label="Date" />
-        <Button size="sm" variant="outline" onClick={() => void onLog(application.id, type, date)}>
-          <Plus className="h-4 w-4" /> Log
-        </Button>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Input
+          type="date"
+          value={date}
+          onChange={(event) => setDate(event.target.value)}
+          className="h-8 w-36"
+          aria-label="Outcome date"
+          title="Leave empty to record the outcome as today"
+        />
+        {QUICK_OUTCOMES.map((outcome) => (
+          <Button key={outcome} size="sm" variant="outline" onClick={() => void onLog(application.id, outcome, date)}>
+            {EVENT_LABELS[outcome]}
+          </Button>
+        ))}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="ghost" aria-label="More outcomes">
+              More <ChevronDown className="h-3.5 w-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {MORE_OUTCOMES.map((outcome) => (
+              <DropdownMenuItem key={outcome} onSelect={() => void onLog(application.id, outcome, date)}>
+                {EVENT_LABELS[outcome]}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
         {application.submittedAt ? null : (
           <Button
             size="sm"

@@ -102,6 +102,8 @@ export default function ResumeClient({ initialDocuments, initialJobId }: Props) 
     pending: evidence.filter((record) => record.reviewStatus === "pending").length,
     rejected: evidence.filter((record) => record.reviewStatus === "rejected").length,
   };
+  // Rejected without a review date: swept aside when an extraction was rejected.
+  const staleRejected = evidence.filter((record) => record.reviewStatus === "rejected" && !record.reviewedAt).length;
   const textApproved = detail?.document.reviewStatus === "approved";
 
   return (
@@ -206,6 +208,12 @@ export default function ResumeClient({ initialDocuments, initialJobId }: Props) 
             {busy === "doc-propose" ? <Loader2 className="animate-spin" /> : null} Propose evidence
           </Button>
         </SectionHeading>
+        {staleRejected > 0 ? (
+          <Notice tone="pending">
+            {staleRejected} {staleRejected === 1 ? "fact was" : "facts were"} set aside with an earlier extraction, not rejected by
+            you. Use Extract again in step 1 to read the file with the current parser and propose them afresh.
+          </Notice>
+        ) : null}
         {!detail ? null : !textApproved && evidence.length === 0 ? (
           <EmptyState>Approve the extracted text first. Facts are only proposed from text you have checked.</EmptyState>
         ) : evidence.length === 0 ? (

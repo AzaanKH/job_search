@@ -2,7 +2,8 @@ import { AlertTriangle, CheckCircle2, Clock3, Database, Radar } from "lucide-rea
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getSyncHealth, listJobs } from "@/lib/job-store";
+import { getSyncHealth, listDuplicateCandidates, listJobs } from "@/lib/job-store";
+import { DuplicateReview } from "./DuplicateReview";
 import { FetchedRoles } from "./FetchedRoles";
 import { HealthActions } from "./HealthActions";
 import { PageHeader } from "@/components/PageHeader";
@@ -56,12 +57,31 @@ export default function HealthPage() {
                     <div className="flex max-w-md flex-col gap-1">
                       <Badge className="w-fit" variant={company.lastStatus === "success" ? "secondary" : company.lastStatus ? "destructive" : "outline"}>{company.lastStatus ?? "never run"}</Badge>
                       {company.lastError ? <span className="text-xs text-destructive">{company.lastError}</span> : null}
+                      {company.consecutiveFailures > 1 ? (
+                        <span className="text-xs text-muted-foreground">
+                          Failed {company.consecutiveFailures} times in a row; retries are spaced out. Pause the board or fix its
+                          address on Companies.
+                        </span>
+                      ) : null}
                     </div>
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Possible duplicates</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Roles from one employer with similar titles and no shared posting id. Merging keeps one entry in Matches and
+            one application.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <DuplicateReview initial={listDuplicateCandidates(200)} />
         </CardContent>
       </Card>
 
