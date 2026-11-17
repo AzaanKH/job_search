@@ -32,3 +32,30 @@ export function postingDateLabels(dates: PostingDates) {
   if (firstSeen && firstSeen !== posted) labels.push(`First seen ${firstSeen}`);
   return labels;
 }
+
+/** Posting-age choices for Matches; undefined means any age. */
+export const MATCH_AGE_OPTIONS = [30, 60] as const;
+/** Older postings are mostly filled or abandoned, so Matches hides them by default. */
+export const DEFAULT_MATCH_AGE_DAYS = 60;
+
+export function parseMatchAge(value: string | null): number | undefined {
+  if (!value || value === "any") return undefined;
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("Invalid posting age");
+  return days;
+}
+
+/**
+ * Whether a posting is at most `maxAgeDays` old. The board's posted date
+ * wins; without one, the day the role was first seen stands in.
+ */
+export function postedWithin(
+  dates: { postedAt?: string | null; firstSeenAt?: number | null },
+  maxAgeDays: number | undefined,
+  now = Date.now()
+) {
+  if (maxAgeDays === undefined) return true;
+  const posted = dates.postedAt ? Date.parse(dates.postedAt) : NaN;
+  const at = Number.isFinite(posted) ? posted : dates.firstSeenAt;
+  return at == null || now - at <= maxAgeDays * 86_400_000;
+}

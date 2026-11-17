@@ -172,6 +172,7 @@ export async function runDescriptionEnrichment(
        INNER JOIN monitored_jobs j ON j.id = q.monitored_job_id
        LEFT JOIN canonical_jobs c ON c.id = j.canonical_job_id
        WHERE q.status = 'pending' AND q.next_attempt_at <= ? AND j.closed_at IS NULL
+         AND j.excluded_reason IS NULL
        ORDER BY CASE c.eligibility_status WHEN 'ineligible' THEN 1 ELSE 0 END,
                 j.score DESC, q.id
        LIMIT ?`

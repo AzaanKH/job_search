@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CalendarClock, Check, ExternalLink, FileText, HelpCircle, Loader2, RefreshCw, Users, X } from "lucide-react";
+import { CalendarClock, Check, ClipboardList, ExternalLink, HelpCircle, Loader2, RefreshCw, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { DailyQueue, QueueItem } from "@/lib/daily-queue";
 import OutreachPanel from "./OutreachPanel";
 import { countLocationAreas, inLocationArea, type LocationArea } from "@/lib/location-area";
-import RoleReader, { Fact, LocationAreaFilter, OpenedNote, type ReaderRole } from "./RoleReader";
+import RoleReader, { Fact, LocationAreaFilter, OpenedNote, type ReaderRole, type RoleShortcut } from "./RoleReader";
 import { useUndoableActions } from "./useUndoableActions";
 
 type QueueResponse = { queue: DailyQueue; visible: QueueItem[] };
@@ -174,6 +174,21 @@ export default function DailyQueuePanel({
           roles={roles}
           exitingIds={exitingIds}
           listLabel="Roles to review today"
+          shortcuts={({ item }): RoleShortcut[] =>
+            busyItemId === item.id
+              ? []
+              : [
+                  { key: "o", label: "open", run: () => void open(item) },
+                  { key: "a", label: "applied", run: () => handle(item, "Marked applied", { action: "apply" }) },
+                  { key: "p", label: "prepare", run: () => window.location.assign(`/prepare/${item.canonicalJobId}`) },
+                  {
+                    key: "d",
+                    label: "defer 3 days",
+                    run: () => handle(item, "Deferred for 3 days", { action: "defer", untilDate: addDays(queue.date, 3) }),
+                  },
+                  { key: "x", label: "dismiss", run: () => handle(item, "Dismissed", { action: "dismiss" }) },
+                ]
+          }
           renderFacts={({ item }) => <Fact label="Availability">{availability(item)}</Fact>}
           renderAside={({ item }) => (
             <div className="space-y-3">
@@ -216,8 +231,8 @@ export default function DailyQueuePanel({
               <>
                 {opened ? [markApplied, openPosting] : [openPosting, markApplied]}
                 <Button size="sm" variant="outline" asChild>
-                  <a href={`/resume?job=${item.canonicalJobId}`}>
-                    <FileText className="h-4 w-4" /> Tailor resume
+                  <a href={`/prepare/${item.canonicalJobId}`}>
+                    <ClipboardList className="h-4 w-4" /> Prepare
                   </a>
                 </Button>
                 <Button

@@ -15,6 +15,8 @@ import {
 } from "@/lib/candidate-profile";
 import { initialMonitoredCompanies } from "@/lib/company-seeds";
 import { getDb } from "@/lib/db";
+import type { DismissReason } from "@/lib/dismiss-reasons";
+import { loadTriagePreferences, rankMatch } from "@/lib/match-rank";
 import {
   RECOMMENDATION_SCORE_THRESHOLD,
   employerExclusion,
@@ -26,9 +28,11 @@ import {
   isTargetedRoleType,
   postingFromRow,
   reevaluateStoredJobs,
+  type SourceEvaluation,
 } from "@/lib/job-evaluation";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { countLocationAreas, inLocationArea, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
+import { postedWithin } from "@/lib/posting-dates";
 import type {
   AtsType,
   EligibilityFindingSummary,
@@ -155,6 +159,7 @@ type RecommendationRow = {
   canonical_eligibility_json?: string | null;
   canonical_verification_state?: string | null;
   canonical_locations_json?: string | null;
+  canonical_employer_key?: string | null;
   first_seen_at?: number | null;
   posted_at?: string | null;
   source_updated_at?: string | null;
@@ -213,15 +218,51 @@ export function listActiveSupportedCompanies(limit?: number) {
     .map(mapCompanyRow);
 }
 
+type StoredEvaluationColumns = {
+  eligibility_status: SourceEvaluation["eligibilityStatus"] | null;
+  eligibility_json: string | null;
+  eligibility_profile_version: string | null;
+  role_type: string | null;
+};
+
 export function listDueSupportedCompanies(now = Date.now(), limit = 50) {
+  const streaks = listFailureStreaks();
   return listActiveSupportedCompanies(1000)
-    .filter((company) => getNextDueAt(company) <= now)
+    .filter((company) => getNextDueAt(company, streaks.get(company._id)) <= now)
     .slice(0, boundedLimit(limit, 250));
 }
 
-export function getNextDueAt(company: MonitoredCompany) {
-  const intervalHours = company.priority <= 1 ? 2 : company.priority === 2 ? 6 : 12;
-  return (company.lastCheckedAt ?? 0) + intervalHours * 60 * 60 * 1000;
+export type FailureStreak = { failures: number; lastAttemptAt: number };
+
+/** Longest wait between retries of a board that keeps failing. */
+export const MAX_FAILURE_BACKOFF_MS = 3 * 86_400_000;
+
+/**
+ * A failed sync does not move `lastCheckedAt`, so a board that keeps failing
+ * would be retried on every run. Each further failure doubles the wait from
+ * the last attempt, up to MAX_FAILURE_BACKOFF_MS; one success resets it.
+ */
+export function getNextDueAt(company: MonitoredCompany, streak?: FailureStreak) {
+  const interval = (company.priority <= 1 ? 2 : company.priority === 2 ? 6 : 12) * 60 * 60 * 1000;
+  const scheduled = (company.lastCheckedAt ?? 0) + interval;
+  if (!streak?.failures) return scheduled;
+  const backoff = Math.min(interval * 2 ** Math.min(streak.failures - 1, 10), MAX_FAILURE_BACKOFF_MS);
+  return Math.max(scheduled, streak.lastAttemptAt + backoff);
+}
+
+/** Failed or anomalous runs since each company's last success. */
+export function listFailureStreaks(database: Database.Database = getDb()) {
+  const rows = database
+    .prepare(
+      `SELECT r.company_id AS id, COUNT(*) AS failures, MAX(r.started_at) AS last_attempt_at
+       FROM sync_runs r
+       WHERE r.company_id IS NOT NULL AND r.status IN ('failed','anomaly')
+         AND r.started_at > COALESCE(
+           (SELECT MAX(s.started_at) FROM sync_runs s WHERE s.company_id = r.company_id AND s.status = 'success'), 0)
+       GROUP BY r.company_id`
+    )
+    .all() as Array<{ id: number; failures: number; last_attempt_at: number }>;
+  return new Map<number, FailureStreak>(rows.map((row) => [row.id, { failures: row.failures, lastAttemptAt: row.last_attempt_at }]));
 }
 
 export function upsertCompany(input: UpsertCompanyInput) {
@@ -360,16 +401,53 @@ export function storeCompanyJobs(
         };
       }
 
-      const evaluation = evaluateSourceJob(
-        {
-          title: job.title,
-          description: job.description ?? job.descriptionSnippet ?? "",
-          locations: job.locations ?? [job.location],
-          seasons: job.seasons,
-          sourceHints: sourceHintsFrom(job.sourceMetadata),
-        },
-        profile
-      );
+      // A posting that arrives without its text (a cached detail, a sparse
+      // feed) is judged on the full text stored with its recommendation. The
+      // snippet alone stops before most requirement sections.
+      const storedText =
+        !job.description && existing
+          ? (
+              database
+                .prepare(
+                  `SELECT description FROM job_recommendations
+                   WHERE (monitored_job_id = ? OR canonical_job_id = ?) AND description IS NOT NULL
+                   ORDER BY LENGTH(description) DESC LIMIT 1`
+                )
+                .get(existing.id, existing.canonical_job_id ?? -1) as { description: string } | undefined
+            )?.description
+          : undefined;
+      // A board's cached detail brings nothing new, so the judgment made
+      // when the full text was read stands. Feeds that carry their own hints
+      // (seasons, sponsorship flags) are always judged again.
+      const judged = existing as (JobRow & Partial<StoredEvaluationColumns>) | undefined;
+      const keepsEvaluation =
+        !job.description &&
+        !!judged?.description_hash &&
+        !!judged.eligibility_status &&
+        !!judged.eligibility_json &&
+        !!judged.role_type &&
+        judged.eligibility_profile_version === profile.version &&
+        judged.title === job.title &&
+        !job.seasons?.length &&
+        !job.sourceMetadata;
+      const evaluation: SourceEvaluation = keepsEvaluation
+        ? {
+            eligibilityStatus: judged.eligibility_status!,
+            eligibilityJson: judged.eligibility_json!,
+            eligibilityProfileVersion: profile.version,
+            roleType: judged.role_type!,
+            seasonsJson: judged.seasons_json,
+          }
+        : evaluateSourceJob(
+            {
+              title: job.title,
+              description: job.description ?? storedText ?? job.descriptionSnippet ?? "",
+              locations: job.locations ?? [job.location],
+              seasons: job.seasons,
+              sourceHints: sourceHintsFrom(job.sourceMetadata),
+            },
+            profile
+          );
       const employer = job.employer?.trim() || company.company;
       const employerKey = normalizeEmployerKey(employer);
       const policyExclusion = job.excludedReason ? undefined : employerExclusion(employerKey, job.title);
@@ -503,7 +581,9 @@ export function storeCompanyJobs(
         profile.profile,
         checkedAt
       );
-      if (!job.description && !job.descriptionHash) {
+      // Exclusions come from the title, department, or employer, so a fetched
+      // description cannot bring an excluded role back.
+      if (!job.description && !job.descriptionHash && !job.excludedReason) {
         queueDescriptionEnrichment(database, monitoredJobId, job.url, checkedAt);
       }
     }
@@ -578,6 +658,7 @@ const RECOMMENDATION_SELECT = `
          c.eligibility_json AS canonical_eligibility_json,
          c.verification_state AS canonical_verification_state,
          c.locations_json AS canonical_locations_json,
+         c.employer_key AS canonical_employer_key,
          j.first_seen_at, j.source_updated_at,
          COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
   FROM job_recommendations r
@@ -592,25 +673,20 @@ export function getRecommendations(options: {
   status?: RecommendationStatus;
   limit?: number;
   area?: LocationArea;
+  /** Hide postings older than this many days (see postedWithin). */
+  maxAgeDays?: number;
+  now?: number;
 }) {
   const limit = boundedLimit(options.limit, 250);
-  // Location strings need parsing, so an area filter reads every row and
-  // applies the limit afterwards.
+  // Location strings and posted dates need parsing, so those filters read
+  // every row and apply the limit afterwards.
   const area = options.area ?? "all";
-  const queryLimit = area === "all" ? limit : -1;
   const database = getDb();
+  if (options.status === "active") return rankedActiveRecommendations(database, { ...options, area, limit });
+  const queryLimit = area === "all" && options.maxAgeDays === undefined ? limit : -1;
   let rows: RecommendationRow[];
 
-  if (options.status === "active") {
-    rows = database
-      .prepare(
-        `${RECOMMENDATION_SELECT}
-         WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}
-         ORDER BY r.score DESC, r.last_recommended_at DESC, r.id DESC
-         LIMIT ?`
-      )
-      .all(RECOMMENDATION_SCORE_THRESHOLD, queryLimit) as RecommendationRow[];
-  } else if (options.status) {
+  if (options.status) {
     rows = database
       .prepare(
         `${RECOMMENDATION_SELECT}
@@ -630,23 +706,166 @@ export function getRecommendations(options: {
       .all(queryLimit) as RecommendationRow[];
   }
 
-  if (area !== "all") {
-    rows = rows.filter((row) => inLocationArea(recommendationLocations(row), area)).slice(0, limit);
+  if (queryLimit === -1) {
+    rows = rows
+      .filter(
+        (row) =>
+          (area === "all" || inLocationArea(recommendationLocations(row), area)) &&
+          postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, options.now)
+      )
+      .slice(0, limit);
   }
-  return rows.map(mapRecommendationRow);
+  return rows.map((row) => mapRecommendationRow(row));
 }
 
-/** How many active recommendations fall in each home area. */
-export function getRecommendationAreaCounts(): LocationAreaCounts {
-  const rows = getDb()
+/**
+ * Active matches in triage order. The fit score alone ties most roles, so
+ * every active row is ranked (see match-rank) before the limit applies.
+ */
+function rankedActiveRecommendations(
+  database: Database.Database,
+  options: { limit: number; area: LocationArea; maxAgeDays?: number; now?: number }
+): RecommendationSummary[] {
+  const now = options.now ?? Date.now();
+  const rows = database
+    .prepare(`${RECOMMENDATION_SELECT} WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`)
+    .all(RECOMMENDATION_SCORE_THRESHOLD) as RecommendationRow[];
+  const preferences = loadTriagePreferences(database);
+  const contacts = new Map(
+    (
+      database
+        .prepare("SELECT employer_key, COUNT(*) AS n FROM contacts WHERE archived_at IS NULL GROUP BY employer_key")
+        .all() as Array<{ employer_key: string; n: number }>
+    ).map((row) => [row.employer_key, row.n])
+  );
+  return rows
+    .filter(
+      (row) =>
+        (options.area === "all" || inLocationArea(recommendationLocations(row), options.area)) &&
+        postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, now)
+    )
+    .map((row) => ({
+      row,
+      rank: rankMatch(
+        {
+          score: row.score,
+          scoreReasons: parseStringArray(row.score_reasons_json),
+          title: row.title,
+          description: row.description,
+          employerKey: row.canonical_employer_key,
+          eligibilityStatus: row.canonical_eligibility_status,
+          postedAt: row.posted_at,
+          firstSeenAt: row.first_seen_at,
+        },
+        preferences,
+        now
+      ),
+    }))
+    .sort((a, b) => b.rank.rank - a.rank.rank || b.row.last_recommended_at - a.row.last_recommended_at || b.row.id - a.row.id)
+    .slice(0, options.limit)
+    .map(({ row, rank }) => ({
+      ...mapRecommendationRow(row),
+      rank: rank.rank,
+      rankNotes: rank.notes,
+      contactCount: contacts.get(row.canonical_employer_key ?? "") ?? 0,
+    }));
+}
+
+export type BulkDismissFilter = {
+  /** Postings older than this many days (by posted date, else first seen). */
+  olderThanDays?: number;
+  /** Every active match at this employer (canonical employer name). */
+  employer?: string;
+};
+
+/** Roles a bulk dismissal would cover: one per canonical job. */
+function bulkDismissTargets(database: Database.Database, filter: BulkDismissFilter, now: number) {
+  if (filter.olderThanDays === undefined && !filter.employer) throw new Error("Choose what to dismiss");
+  const rows = database
     .prepare(
-      `SELECT r.location, c.locations_json AS canonical_locations_json
+      `SELECT r.monitored_job_id, r.canonical_job_id, c.employer AS employer, j.first_seen_at,
+              COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
        FROM job_recommendations r
+       LEFT JOIN monitored_jobs j ON j.id = r.monitored_job_id
        LEFT JOIN canonical_jobs c ON c.id = r.canonical_job_id
        WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`
     )
-    .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<Pick<RecommendationRow, "location" | "canonical_locations_json">>;
-  return countLocationAreas(rows.map(recommendationLocations));
+    .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<{
+    monitored_job_id: number;
+    canonical_job_id: number | null;
+    employer: string | null;
+    first_seen_at: number | null;
+    posted_at: string | null;
+  }>;
+  const seen = new Set<number>();
+  return rows.filter((row) => {
+    if (filter.employer && row.employer !== filter.employer) return false;
+    if (
+      filter.olderThanDays !== undefined &&
+      postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, filter.olderThanDays, now)
+    ) {
+      return false;
+    }
+    const key = row.canonical_job_id ?? -row.monitored_job_id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function countBulkDismiss(filter: BulkDismissFilter, now = Date.now()) {
+  return bulkDismissTargets(getDb(), filter, now).length;
+}
+
+/** Dismisses every matching role and returns their source job ids, for Undo. */
+export function bulkDismiss(filter: BulkDismissFilter, now = Date.now()) {
+  const database = getDb();
+  const run = database.transaction(() => {
+    const targets = bulkDismissTargets(database, filter, now);
+    // Clearing out one employer is a statement about the employer.
+    const dismissReason = filter.employer && filter.olderThanDays === undefined ? ("company" as const) : undefined;
+    for (const target of targets) setJobStatus(target.monitored_job_id, "dismissed", { dismissReason });
+    return targets.map((target) => target.monitored_job_id);
+  });
+  return run();
+}
+
+/** Undo for a bulk dismissal. */
+export function restoreDismissed(monitoredJobIds: number[]) {
+  const database = getDb();
+  const ids = uniquePositiveIds(monitoredJobIds);
+  const run = database.transaction(() => {
+    let restored = 0;
+    for (const id of ids) {
+      const row = database.prepare("SELECT status FROM monitored_jobs WHERE id = ?").get(id) as { status: string } | undefined;
+      if (row?.status !== "dismissed") continue;
+      setJobStatus(id, "new");
+      restored += 1;
+    }
+    return restored;
+  });
+  return run();
+}
+
+/** How many active recommendations fall in each home area. */
+export function getRecommendationAreaCounts(options: { maxAgeDays?: number; now?: number } = {}): LocationAreaCounts {
+  const rows = getDb()
+    .prepare(
+      `SELECT r.location, c.locations_json AS canonical_locations_json, j.first_seen_at,
+              COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
+       FROM job_recommendations r
+       LEFT JOIN monitored_jobs j ON j.id = r.monitored_job_id
+       LEFT JOIN canonical_jobs c ON c.id = r.canonical_job_id
+       WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`
+    )
+    .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<
+    Pick<RecommendationRow, "location" | "canonical_locations_json" | "posted_at" | "first_seen_at">
+  >;
+  return countLocationAreas(
+    rows
+      .filter((row) => postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, options.now))
+      .map(recommendationLocations)
+  );
 }
 
 function recommendationLocations(row: Pick<RecommendationRow, "location" | "canonical_locations_json">) {
@@ -722,6 +941,8 @@ export type ApplicationContext = {
   applicationChannel?: string;
   /** When the application was actually submitted, if not now (logged after the fact). */
   submittedAt?: number;
+  /** Why the role was dismissed, when the user said; ranking learns from it. */
+  dismissReason?: DismissReason;
 };
 
 /**
@@ -752,6 +973,17 @@ export function setJobStatus(id: number, status: JobStatus, context: Application
       .prepare("UPDATE monitored_jobs SET status = ?, updated_at = ? WHERE id = ?")
       .run(status, now, id);
     setCanonicalUserState(database, canonicalJobId, status, now);
+
+    if (status === "dismissed" && context.dismissReason) {
+      database
+        .prepare(
+          `INSERT INTO job_dismissals (canonical_job_id, reason, created_at) VALUES (?, ?, ?)
+           ON CONFLICT(canonical_job_id) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at`
+        )
+        .run(canonicalJobId, context.dismissReason, now);
+    } else {
+      database.prepare("DELETE FROM job_dismissals WHERE canonical_job_id = ?").run(canonicalJobId);
+    }
 
     if (status === "new" || status === "seen") {
       // Undoing a dismissal or application reactivates the recommendation.
@@ -1351,15 +1583,10 @@ export function getSyncHealth(): SyncHealthSummary {
   for (const run of latestRuns) {
     if (run.company_id && !latestByCompany.has(run.company_id)) latestByCompany.set(run.company_id, run);
   }
+  const streaks = listFailureStreaks(database);
   const companyHealth = companies.map((company) => {
     const run = latestByCompany.get(company._id);
-    const failures = database
-      .prepare(
-        `SELECT COUNT(*) AS count FROM sync_runs r
-         WHERE r.company_id = ? AND r.status IN ('failed','anomaly')
-           AND r.started_at > COALESCE((SELECT MAX(started_at) FROM sync_runs WHERE company_id = ? AND status = 'success'), 0)`
-      )
-      .get(company._id, company._id) as { count: number };
+    const streak = streaks.get(company._id);
     return {
       id: company._id,
       company: company.company,
@@ -1368,8 +1595,8 @@ export function getSyncHealth(): SyncHealthSummary {
       lastCheckedAt: company.lastCheckedAt,
       lastStatus: run?.status,
       lastError: run?.error ?? undefined,
-      consecutiveFailures: failures.count,
-      nextDueAt: getNextDueAt(company),
+      consecutiveFailures: streak?.failures ?? 0,
+      nextDueAt: getNextDueAt(company, streak),
     };
   });
   const now = Date.now();

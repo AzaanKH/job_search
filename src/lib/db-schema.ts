@@ -566,6 +566,15 @@ export const jobDeferrals = sqliteTable("job_deferrals", {
   createdAt: integer("created_at").notNull(),
 });
 
+/** Why a role was dismissed, when the user said. Ranking learns from these. */
+export const jobDismissals = sqliteTable("job_dismissals", {
+  canonicalJobId: integer("canonical_job_id")
+    .primaryKey()
+    .references(() => canonicalJobs.id, { onDelete: "cascade" }),
+  reason: text("reason").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
 export const applications = sqliteTable(
   "applications",
   {

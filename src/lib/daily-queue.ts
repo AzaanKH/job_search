@@ -12,6 +12,7 @@ import { RECOMMENDATION_SCORE_THRESHOLD } from "@/lib/job-scoring";
 import { isTargetedRoleType } from "@/lib/job-evaluation";
 import { setJobStatus, type ApplicationContext } from "@/lib/job-store";
 import { verifyPriorityListings } from "@/lib/listing-verification";
+import type { DismissReason } from "@/lib/dismiss-reasons";
 
 export const DEFAULT_QUEUE_SIZE = 10;
 /** Below this, a role is a weak fit or stale enough that an empty slot is better. */
@@ -330,7 +331,7 @@ export function visibleQueueItems(queue: DailyQueue) {
 
 export type QueueAction =
   | { type: "apply"; context?: ApplicationContext }
-  | { type: "dismiss" }
+  | { type: "dismiss"; reason?: DismissReason }
   | { type: "defer"; untilDate: string }
   | { type: "clarify"; note: string }
   | { type: "notified" };
@@ -355,7 +356,7 @@ export function applyQueueAction(itemId: number, action: QueueAction, now = Date
       setState.run("applied", now, null, item.id);
       break;
     case "dismiss":
-      setJobStatus(item.primary_source_job_id, "dismissed");
+      setJobStatus(item.primary_source_job_id, "dismissed", { dismissReason: action.reason });
       setState.run("dismissed", now, null, item.id);
       break;
     case "defer": {

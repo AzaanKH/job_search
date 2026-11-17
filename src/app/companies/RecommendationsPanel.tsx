@@ -1,11 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, ExternalLink, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ClipboardList, ExternalLink, Eraser, X } from "lucide-react";
+import { toast } from "sonner";
 import type { RecommendationSummary } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
-import RoleReader, { LocationAreaFilter, OpenedNote, type ReaderRole } from "./RoleReader";
+import { DISMISS_REASONS, DISMISS_REASON_LABELS, type DismissReason } from "@/lib/dismiss-reasons";
+import { MATCH_AGE_OPTIONS } from "@/lib/posting-dates";
+import RoleReader, { LocationAreaFilter, OpenedNote, type ReaderRole, type RoleShortcut } from "./RoleReader";
 import { useUndoableActions } from "./useUndoableActions";
 
 type Props = {
@@ -15,14 +26,30 @@ type Props = {
   area: LocationArea;
   areaCounts: LocationAreaCounts;
   onAreaChange: (area: LocationArea) => void;
+  /** Oldest posting shown, in days; undefined shows every age. */
+  maxAgeDays: number | undefined;
+  onMaxAgeChange: (maxAgeDays: number | undefined) => void;
 };
 
 type MatchRole = ReaderRole & { recommendation: RecommendationSummary };
 
-export default function RecommendationsPanel({ recommendations, onChanged, area, areaCounts, onAreaChange }: Props) {
+/** Postings older than this are offered for clearing in one step. */
+const STALE_DAYS = 30;
+const REASON_KEYS: Record<DismissReason, string> = { senior: "s", focus: "f", location: "l", company: "c" };
+
+export default function RecommendationsPanel({
+  recommendations,
+  onChanged,
+  area,
+  areaCounts,
+  onAreaChange,
+  maxAgeDays,
+  onMaxAgeChange,
+}: Props) {
   const { exitingIds, hiddenIds, run } = useUndoableActions(onChanged);
   // Postings opened this visit: Mark applied becomes the next step for them.
   const [openedIds, setOpenedIds] = useState<ReadonlySet<number>>(new Set());
+  const [isClearing, setIsClearing] = useState(false);
 
   const roles: MatchRole[] = recommendations
     .filter((recommendation) => !hiddenIds.has(recommendation._id))
@@ -41,6 +68,8 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
       updatedAt: recommendation.updatedAt,
       firstSeenAt: recommendation.firstSeenAt ?? recommendation.firstRecommendedAt,
       sourceCount: recommendation.sourceCount,
+      rankNotes: recommendation.rankNotes,
+      contactCount: recommendation.contactCount,
       recommendation,
     }));
   // Handled roles still in this data are also in the server's count until the
@@ -51,26 +80,106 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
   const total = Math.max(0, areaCounts[area] - handledHere);
   const shown = roles.filter((role) => !exitingIds.has(role.id)).length;
 
-  const setStatus = (role: MatchRole, status: "applied" | "dismissed") =>
+  const setStatus = (role: MatchRole, status: "applied" | "dismissed", reason?: DismissReason) =>
     run(role.id, {
-      message: status === "applied" ? "Marked applied" : "Dismissed",
+      message: status === "applied" ? "Marked applied" : reason ? `Dismissed: ${DISMISS_REASON_LABELS[reason].toLowerCase()}` : "Dismissed",
       description: `${role.title}, ${role.employer}`,
-      commit: () => patchStatus(role.recommendation.monitoredJobId, status),
+      commit: () => patchStatus(role.recommendation.monitoredJobId, status, reason),
     });
+
+  const markOpened = (role: MatchRole) => setOpenedIds((current) => new Set(current).add(role.id));
+
+  // Bulk clears take effect at once; Undo restores exactly the roles cleared.
+  const clear = async (filter: { olderThanDays?: number; employer?: string }, what: string) => {
+    setIsClearing(true);
+    try {
+      const { count } = await bulk<{ count: number }>({ action: "preview", ...filter });
+      if (count === 0) {
+        toast.info(`No matches ${what}`);
+        return;
+      }
+      if (!window.confirm(`Dismiss ${count} ${count === 1 ? "match" : "matches"} ${what}? You can undo this right after.`)) return;
+      const { monitoredJobIds } = await bulk<{ monitoredJobIds: number[] }>({ action: "dismiss", ...filter });
+      await onChanged();
+      toast.success(`Dismissed ${monitoredJobIds.length} ${monitoredJobIds.length === 1 ? "match" : "matches"}`, {
+        description: what,
+        duration: 15_000,
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void bulk({ action: "restore", monitoredJobIds })
+              .then(onChanged)
+              .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Undo failed")),
+        },
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to dismiss");
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
+  const shortcutsFor = (role: MatchRole): RoleShortcut[] => [
+    {
+      key: "o",
+      label: "open",
+      run: () => {
+        window.open(role.recommendation.url, "_blank", "noreferrer");
+        markOpened(role);
+      },
+    },
+    { key: "a", label: "applied", run: () => setStatus(role, "applied") },
+    ...(role.recommendation.canonicalJobId
+      ? [{ key: "p", label: "prepare", run: () => window.location.assign(`/prepare/${role.recommendation.canonicalJobId}`) }]
+      : []),
+    { key: "x", label: "dismiss", run: () => setStatus(role, "dismissed") },
+    ...DISMISS_REASONS.map((reason) => ({
+      key: REASON_KEYS[reason],
+      label: DISMISS_REASON_LABELS[reason].toLowerCase(),
+      run: () => setStatus(role, "dismissed", reason),
+    })),
+  ];
 
   return (
     <section>
       <div className="mb-4">
         <h2 className="text-lg font-semibold tracking-tight">Matches</h2>
         <p className="mt-0.5 text-sm text-muted-foreground">
-          Roles that passed the relevance gate, best fit first, including ones whose eligibility is unconfirmed.
+          Roles that passed the relevance gate, in the order worth reading: fit, how recent the posting is, and what you
+          have dismissed before.
         </p>
         {/* A grid, not flex-wrap: the layout must not depend on how long the count is. */}
-        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center">
+        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_auto_minmax(0,1fr)] sm:items-center">
           <LocationAreaFilter value={area} counts={areaCounts} onChange={onAreaChange} />
-          <p className="truncate text-sm tabular-nums text-muted-foreground sm:text-right">
-            {shown < total ? `Showing the top ${shown} of ${total}` : `${shown} ${shown === 1 ? "role" : "roles"}`}
-          </p>
+          <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            Posted
+            <select
+              value={maxAgeDays ?? "any"}
+              onChange={(event) => onMaxAgeChange(event.target.value === "any" ? undefined : Number(event.target.value))}
+              className="h-8 rounded-md border bg-transparent px-2 text-sm text-foreground"
+            >
+              {MATCH_AGE_OPTIONS.map((days) => (
+                <option key={days} value={days}>
+                  Last {days} days
+                </option>
+              ))}
+              <option value="any">Any time</option>
+            </select>
+          </label>
+          <div className="flex min-w-0 items-center gap-3 sm:justify-end">
+            <p className="truncate text-sm tabular-nums text-muted-foreground">
+              {shown < total ? `Showing the top ${shown} of ${total}` : `${shown} ${shown === 1 ? "role" : "roles"}`}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isClearing}
+              onClick={() => void clear({ olderThanDays: STALE_DAYS }, `posted more than ${STALE_DAYS} days ago`)}
+            >
+              <Eraser className="h-4 w-4" />
+              Clear old postings
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -78,9 +187,11 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
         <div className="rounded-lg border border-dashed p-10 text-center">
           <h3 className="text-base font-semibold">{area === "all" ? "No matches yet" : "No matches in this area"}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {area === "all"
-              ? "Run a board sync to score roles from monitored companies."
-              : "Choose Everywhere to see the rest of your matches."}
+            {maxAgeDays !== undefined
+              ? "Nothing posted this recently. Choose Any time to include older postings."
+              : area === "all"
+                ? "Run a board sync to score roles from monitored companies."
+                : "Choose Everywhere to see the rest of your matches."}
           </p>
         </div>
       ) : (
@@ -88,7 +199,21 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
           roles={roles}
           exitingIds={exitingIds}
           listLabel="Matching roles"
-          renderAside={(role) => (openedIds.has(role.id) ? <OpenedNote /> : null)}
+          shortcuts={shortcutsFor}
+          renderAside={(role) => (
+            <div className="space-y-3">
+              {openedIds.has(role.id) ? <OpenedNote /> : null}
+              {role.contactCount && role.recommendation.canonicalJobId ? (
+                <p className="rounded-md border px-3 py-2 text-sm">
+                  You have {role.contactCount === 1 ? "a saved contact" : `${role.contactCount} saved contacts`} at{" "}
+                  {role.employer}.{" "}
+                  <a className="font-medium underline underline-offset-2" href={`/prepare/${role.recommendation.canonicalJobId}`}>
+                    Draft a note
+                  </a>
+                </p>
+              ) : null}
+            </div>
+          )}
           renderActions={(role) => {
             const opened = openedIds.has(role.id);
             const markApplied = (
@@ -105,12 +230,7 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
             );
             const openPosting = (
               <Button key="open" asChild size="sm" variant={opened ? "outline" : "default"}>
-                <a
-                  href={role.recommendation.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setOpenedIds((current) => new Set(current).add(role.id))}
-                >
+                <a href={role.recommendation.url} target="_blank" rel="noreferrer" onClick={() => markOpened(role)}>
                   <ExternalLink className="h-4 w-4" />
                   {opened ? "Open again" : "Open posting"}
                 </a>
@@ -119,15 +239,49 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
             return (
               <>
                 {opened ? [markApplied, openPosting] : [openPosting, markApplied]}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={role.recommendation.status === "dismissed"}
-                  onClick={() => setStatus(role, "dismissed")}
-                >
-                  <X className="h-4 w-4" />
-                  Dismiss
-                </Button>
+                {role.recommendation.canonicalJobId ? (
+                  <Button size="sm" variant="outline" asChild>
+                    <a href={`/prepare/${role.recommendation.canonicalJobId}`}>
+                      <ClipboardList className="h-4 w-4" />
+                      Prepare
+                    </a>
+                  </Button>
+                ) : null}
+                {/* Dismiss is one click; saying why is optional and teaches the ranking. */}
+                <div className="inline-flex">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="rounded-r-none"
+                    disabled={role.recommendation.status === "dismissed"}
+                    onClick={() => setStatus(role, "dismissed")}
+                  >
+                    <X className="h-4 w-4" />
+                    Dismiss
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="sm" className="rounded-l-none px-1.5" aria-label="Dismiss with a reason">
+                        <ChevronDown className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-64">
+                      <DropdownMenuLabel>Dismiss because</DropdownMenuLabel>
+                      {DISMISS_REASONS.map((reason) => (
+                        <DropdownMenuItem key={reason} onSelect={() => setStatus(role, "dismissed", reason)}>
+                          {DISMISS_REASON_LABELS[reason]}
+                        </DropdownMenuItem>
+                      ))}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={isClearing}
+                        onSelect={() => void clear({ employer: role.employer }, `at ${role.employer}`)}
+                      >
+                        Dismiss every match at {role.employer}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
               </>
             );
           }}
@@ -137,11 +291,11 @@ export default function RecommendationsPanel({ recommendations, onChanged, area,
   );
 }
 
-async function patchStatus(monitoredJobId: number, status: "applied" | "dismissed") {
+async function patchStatus(monitoredJobId: number, status: "applied" | "dismissed", reason?: DismissReason) {
   const response = await fetch(`/api/jobs/${monitoredJobId}/status`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, reason }),
     // Lets the request finish if the page closes during the undo window.
     keepalive: true,
   });
@@ -149,4 +303,15 @@ async function patchStatus(monitoredJobId: number, status: "applied" | "dismisse
     const data = await response.json().catch(() => ({}));
     throw new Error(typeof data.error === "string" ? data.error : "Request failed");
   }
+}
+
+async function bulk<T = unknown>(body: Record<string, unknown>): Promise<T> {
+  const response = await fetch("/api/recommendations/bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Request failed");
+  return data as T;
 }

@@ -30,7 +30,14 @@ export type ReaderRole = {
   updatedAt?: string;
   firstSeenAt?: number;
   sourceCount?: number;
+  /** Why the role sits where it does in the list, beyond its fit score. */
+  rankNotes?: string[];
+  /** Saved contacts at this employer. */
+  contactCount?: number;
 };
+
+/** A single-key action on the selected role, e.g. `a` to mark applied. */
+export type RoleShortcut = { key: string; label: string; run: () => void };
 
 type Direction = "next" | "previous" | "none";
 
@@ -44,6 +51,8 @@ type Props<T extends ReaderRole> = {
   renderFacts?: (role: T) => ReactNode;
   /** Content under the actions: notes, the outreach panel. */
   renderAside?: (role: T) => ReactNode;
+  /** Keys that act on the selected role; J and K always move between roles. */
+  shortcuts?: (role: T) => RoleShortcut[];
 };
 
 // Reasons the scorer adds when something counts against a role.
@@ -83,6 +92,7 @@ export default function RoleReader<T extends ReaderRole>({
   renderActions,
   renderFacts,
   renderAside,
+  shortcuts,
 }: Props<T>) {
   // Remember the position too: handling a role removes it from the list, and
   // the reader should move on to whatever takes its place. The direction
@@ -109,7 +119,20 @@ export default function RoleReader<T extends ReaderRole>({
     optionRefs.current.get(selectedId)?.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
   }, [selectedId]);
 
-  if (!selected) return null;
+  // Single keys act on the selected role from anywhere on the page, so a
+  // list can be cleared without reaching for the mouse. The ref holds this
+  // render's handlers; the listener itself is attached once.
+  const keyHandlers = useRef<(key: string) => boolean>(() => false);
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']")) return;
+      if (keyHandlers.current(event.key.toLowerCase())) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const select = (nextIndex: number, focus = false) => {
     const next = live[nextIndex];
@@ -118,6 +141,23 @@ export default function RoleReader<T extends ReaderRole>({
     readerRef.current?.scrollTo({ top: 0 });
     if (focus) optionRefs.current.get(next.id)?.focus();
   };
+
+  const roleShortcuts = selected ? (shortcuts?.(selected) ?? []) : [];
+  // No dependency list: the handlers close over this render's selection.
+  useEffect(() => {
+    keyHandlers.current = (key) => {
+      if (key === "j" || key === "k") {
+        select(Math.max(0, Math.min(live.length - 1, index + (key === "j" ? 1 : -1))));
+        return true;
+      }
+      const shortcut = roleShortcuts.find((entry) => entry.key === key);
+      if (!shortcut) return false;
+      shortcut.run();
+      return true;
+    };
+  });
+
+  if (!selected) return null;
 
   const handleListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const moves: Record<string, number> = {
@@ -184,6 +224,7 @@ export default function RoleReader<T extends ReaderRole>({
             onPrevious={index > 0 ? () => select(index - 1) : undefined}
             onNext={index < live.length - 1 ? () => select(index + 1) : undefined}
             onBack={() => setShowReaderOnMobile(false)}
+            shortcuts={roleShortcuts}
           />
         </div>
       </article>
@@ -229,8 +270,11 @@ function ListRow({
           {role.employer}, {role.location}
         </span>
         <span className="mt-1 flex justify-between gap-2 text-xs text-muted-foreground">
-          <span>{getRecommendationScoreLabel(role.score)}</span>
-          {age ? <span className="tabular-nums">{age}</span> : null}
+          <span className="truncate">
+            {getRecommendationScoreLabel(role.score)}
+            {role.contactCount ? `, ${role.contactCount} contact${role.contactCount === 1 ? "" : "s"}` : ""}
+          </span>
+          {age ? <span className="shrink-0 tabular-nums">{age}</span> : null}
         </span>
       </span>
     </button>
@@ -247,6 +291,7 @@ function Reader({
   onPrevious,
   onNext,
   onBack,
+  shortcuts,
 }: {
   role: ReaderRole;
   position: number;
@@ -257,6 +302,7 @@ function Reader({
   onPrevious?: () => void;
   onNext?: () => void;
   onBack: () => void;
+  shortcuts: RoleShortcut[];
 }) {
   const [view, setView] = useState<"summary" | "full">("summary");
   const summary = useMemo(() => summarizePosting(role.description, role.location), [role.description, role.location]);
@@ -296,6 +342,15 @@ function Reader({
           {role.title}
         </h3>
         <div className="mt-4 flex flex-wrap gap-2">{actions}</div>
+        {/* Keyboard hints are no use on a touch screen. */}
+        <p className="mt-3 hidden flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground lg:flex">
+          {[{ key: "j", label: "next" }, { key: "k", label: "previous" }, ...shortcuts].map((shortcut) => (
+            <span key={shortcut.key}>
+              <kbd className="rounded border bg-muted px-1 font-mono text-[0.7rem] uppercase">{shortcut.key}</kbd>{" "}
+              {shortcut.label}
+            </span>
+          ))}
+        </p>
         {aside ? <div className="mt-4">{aside}</div> : null}
       </header>
 
@@ -331,6 +386,13 @@ function Reader({
                 </li>
               ))}
             </ul>
+            {role.rankNotes?.length ? (
+              <ul className="mt-3 space-y-1.5 border-t pt-3 text-sm text-muted-foreground">
+                {role.rankNotes.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
           <div>
             <h4 className="text-sm font-semibold">Eligibility</h4>
