@@ -32,6 +32,7 @@ import {
 } from "@/lib/job-evaluation";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { countLocationAreas, inLocationArea, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
+import { countRoleKinds, inRoleKind, type RoleKind, type RoleKindCounts } from "@/lib/role-kind";
 import { postedWithin } from "@/lib/posting-dates";
 import type {
   AtsType,
@@ -160,6 +161,7 @@ type RecommendationRow = {
   canonical_verification_state?: string | null;
   canonical_locations_json?: string | null;
   canonical_employer_key?: string | null;
+  role_type?: string | null;
   first_seen_at?: number | null;
   posted_at?: string | null;
   source_updated_at?: string | null;
@@ -659,6 +661,7 @@ const RECOMMENDATION_SELECT = `
          c.verification_state AS canonical_verification_state,
          c.locations_json AS canonical_locations_json,
          c.employer_key AS canonical_employer_key,
+         COALESCE(c.role_type, j.role_type) AS role_type,
          j.first_seen_at, j.source_updated_at,
          COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
   FROM job_recommendations r
@@ -673,6 +676,7 @@ export function getRecommendations(options: {
   status?: RecommendationStatus;
   limit?: number;
   area?: LocationArea;
+  roleKind?: RoleKind;
   /** Hide postings older than this many days (see postedWithin). */
   maxAgeDays?: number;
   now?: number;
@@ -681,9 +685,10 @@ export function getRecommendations(options: {
   // Location strings and posted dates need parsing, so those filters read
   // every row and apply the limit afterwards.
   const area = options.area ?? "all";
+  const roleKind = options.roleKind ?? "all";
   const database = getDb();
-  if (options.status === "active") return rankedActiveRecommendations(database, { ...options, area, limit });
-  const queryLimit = area === "all" && options.maxAgeDays === undefined ? limit : -1;
+  if (options.status === "active") return rankedActiveRecommendations(database, { ...options, area, roleKind, limit });
+  const queryLimit = area === "all" && roleKind === "all" && options.maxAgeDays === undefined ? limit : -1;
   let rows: RecommendationRow[];
 
   if (options.status) {
@@ -711,6 +716,7 @@ export function getRecommendations(options: {
       .filter(
         (row) =>
           (area === "all" || inLocationArea(recommendationLocations(row), area)) &&
+          inRoleKind(row.role_type, roleKind) &&
           postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, options.now)
       )
       .slice(0, limit);
@@ -724,7 +730,7 @@ export function getRecommendations(options: {
  */
 function rankedActiveRecommendations(
   database: Database.Database,
-  options: { limit: number; area: LocationArea; maxAgeDays?: number; now?: number }
+  options: { limit: number; area: LocationArea; roleKind: RoleKind; maxAgeDays?: number; now?: number }
 ): RecommendationSummary[] {
   const now = options.now ?? Date.now();
   const rows = database
@@ -742,6 +748,7 @@ function rankedActiveRecommendations(
     .filter(
       (row) =>
         (options.area === "all" || inLocationArea(recommendationLocations(row), options.area)) &&
+        inRoleKind(row.role_type, options.roleKind) &&
         postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, now)
     )
     .map((row) => ({
@@ -847,11 +854,11 @@ export function restoreDismissed(monitoredJobIds: number[]) {
   return run();
 }
 
-/** How many active recommendations fall in each home area. */
-export function getRecommendationAreaCounts(options: { maxAgeDays?: number; now?: number } = {}): LocationAreaCounts {
+function countableActiveRecommendations(maxAgeDays: number | undefined, now: number | undefined) {
   const rows = getDb()
     .prepare(
       `SELECT r.location, c.locations_json AS canonical_locations_json, j.first_seen_at,
+              COALESCE(c.role_type, j.role_type) AS role_type,
               COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
        FROM job_recommendations r
        LEFT JOIN monitored_jobs j ON j.id = r.monitored_job_id
@@ -859,12 +866,31 @@ export function getRecommendationAreaCounts(options: { maxAgeDays?: number; now?
        WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`
     )
     .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<
-    Pick<RecommendationRow, "location" | "canonical_locations_json" | "posted_at" | "first_seen_at">
+    Pick<RecommendationRow, "location" | "canonical_locations_json" | "posted_at" | "first_seen_at" | "role_type">
   >;
+  return rows.filter((row) => postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, maxAgeDays, now));
+}
+
+/** How many active recommendations fall in each home area, within one role type. */
+export function getRecommendationAreaCounts(
+  options: { maxAgeDays?: number; roleKind?: RoleKind; now?: number } = {}
+): LocationAreaCounts {
   return countLocationAreas(
-    rows
-      .filter((row) => postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, options.now))
+    countableActiveRecommendations(options.maxAgeDays, options.now)
+      .filter((row) => inRoleKind(row.role_type, options.roleKind ?? "all"))
       .map(recommendationLocations)
+  );
+}
+
+/** How many active recommendations are internships or full-time, within one area. */
+export function getRecommendationRoleCounts(
+  options: { maxAgeDays?: number; area?: LocationArea; now?: number } = {}
+): RoleKindCounts {
+  const area = options.area ?? "all";
+  return countRoleKinds(
+    countableActiveRecommendations(options.maxAgeDays, options.now)
+      .filter((row) => area === "all" || inLocationArea(recommendationLocations(row), area))
+      .map((row) => row.role_type)
   );
 }
 
@@ -1142,6 +1168,18 @@ export function rescoreStoredJobs(limit?: number) {
         )
         .run(scoreResult.score, JSON.stringify(scoreResult.reasons), now, job._id);
       if (row.canonical_job_id) canonicalIds.add(resolveCanonicalId(database, row.canonical_job_id));
+      // Sync only fetches descriptions for roles that pass the title gate, so a
+      // role a looser gate now admits has none and cannot reach the threshold.
+      if (
+        row.excluded_reason &&
+        !scoreResult.excludedReason &&
+        !row.closed_at &&
+        !row.description_hash &&
+        !description &&
+        evaluation.eligibilityStatus !== "ineligible"
+      ) {
+        queueDescriptionEnrichment(database, job._id, job.url, now);
+      }
       if (!hidden && !row.closed_at && !recommendation) {
         promotions.push({ row, job, scoreResult, roleType: evaluation.roleType, description });
       }

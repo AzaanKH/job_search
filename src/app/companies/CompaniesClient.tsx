@@ -59,6 +59,7 @@ import RecommendationsPanel from "./RecommendationsPanel";
 import TodayStrip from "./TodayStrip";
 import type { TodaySummary } from "@/lib/today-summary";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
+import type { RoleKind, RoleKindCounts } from "@/lib/role-kind";
 import { DEFAULT_MATCH_AGE_DAYS } from "@/lib/posting-dates";
 
 const emptyCompanyForm = {
@@ -76,16 +77,22 @@ type CompaniesClientProps = {
   initialMorningReportRoles: MorningReportRole[];
   initialRecommendations: RecommendationSummary[];
   initialAreaCounts: LocationAreaCounts;
+  initialRoleCounts: RoleKindCounts;
   initialToday: TodaySummary;
 };
 
-type RecommendationsResponse = { recommendations: RecommendationSummary[]; areaCounts: LocationAreaCounts };
+type RecommendationsResponse = {
+  recommendations: RecommendationSummary[];
+  areaCounts: LocationAreaCounts;
+  roleCounts: RoleKindCounts;
+};
 
-// Everywhere shows the best-fitting slice; an area shows all of its roles.
-type MatchFilter = { area: LocationArea; maxAgeDays: number | undefined };
+// Everywhere shows the best-fitting slice; an area or role type shows all of its roles.
+type MatchFilter = { area: LocationArea; roleKind: RoleKind; maxAgeDays: number | undefined };
 
-function recommendationsUrl({ area, maxAgeDays }: MatchFilter) {
-  return `/api/recommendations?status=active&limit=${area === "all" ? 50 : 250}&area=${area}&maxAgeDays=${maxAgeDays ?? "any"}`;
+function recommendationsUrl({ area, roleKind, maxAgeDays }: MatchFilter) {
+  const limit = area === "all" && roleKind === "all" ? 50 : 250;
+  return `/api/recommendations?status=active&limit=${limit}&area=${area}&roleKind=${roleKind}&maxAgeDays=${maxAgeDays ?? "any"}`;
 }
 
 export default function CompaniesClient({
@@ -93,6 +100,7 @@ export default function CompaniesClient({
   initialMorningReportRoles,
   initialRecommendations,
   initialAreaCounts,
+  initialRoleCounts,
   initialToday,
 }: CompaniesClientProps) {
   const [companies, setCompanies] =
@@ -104,10 +112,11 @@ export default function CompaniesClient({
     RecommendationSummary[]
   >(initialRecommendations);
   const [areaCounts, setAreaCounts] = useState(initialAreaCounts);
+  const [roleCounts, setRoleCounts] = useState(initialRoleCounts);
   const [today, setToday] = useState(initialToday);
   // Shared by Today and Matches. The ref holds the latest choice so a slow
   // response for an earlier area is dropped instead of shown.
-  const [filter, setFilter] = useState<MatchFilter>({ area: "all", maxAgeDays: DEFAULT_MATCH_AGE_DAYS });
+  const [filter, setFilter] = useState<MatchFilter>({ area: "all", roleKind: "all", maxAgeDays: DEFAULT_MATCH_AGE_DAYS });
   const filterRef = useRef(filter);
   const area = filter.area;
   const [isSeeding, setIsSeeding] = useState(false);
@@ -178,6 +187,7 @@ export default function CompaniesClient({
       if (filterRef.current === requested) {
         setRecommendations(recommendationsResult.recommendations);
         setAreaCounts(recommendationsResult.areaCounts);
+        setRoleCounts(recommendationsResult.roleCounts);
       }
     } catch (error) {
       toast.error(
@@ -196,6 +206,7 @@ export default function CompaniesClient({
       if (filterRef.current !== next) return;
       setRecommendations(result.recommendations);
       setAreaCounts(result.areaCounts);
+      setRoleCounts(result.roleCounts);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to load matches");
     }
@@ -730,6 +741,9 @@ export default function CompaniesClient({
             area={area}
             areaCounts={areaCounts}
             onAreaChange={(next) => void handleFilterChange({ area: next })}
+            roleKind={filter.roleKind}
+            roleCounts={roleCounts}
+            onRoleKindChange={(next) => void handleFilterChange({ roleKind: next })}
             maxAgeDays={filter.maxAgeDays}
             onMaxAgeChange={(next) => void handleFilterChange({ maxAgeDays: next })}
           />

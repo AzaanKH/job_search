@@ -14,6 +14,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
+import { ROLE_KINDS, ROLE_KIND_LABELS, type RoleKind, type RoleKindCounts } from "@/lib/role-kind";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { DISMISS_REASONS, DISMISS_REASON_LABELS, type DismissReason } from "@/lib/dismiss-reasons";
 import { MATCH_AGE_OPTIONS } from "@/lib/posting-dates";
 import RoleReader, { LocationAreaFilter, OpenedNote, type ReaderRole, type RoleShortcut } from "./RoleReader";
@@ -26,6 +28,9 @@ type Props = {
   area: LocationArea;
   areaCounts: LocationAreaCounts;
   onAreaChange: (area: LocationArea) => void;
+  roleKind: RoleKind;
+  roleCounts: RoleKindCounts;
+  onRoleKindChange: (roleKind: RoleKind) => void;
   /** Oldest posting shown, in days; undefined shows every age. */
   maxAgeDays: number | undefined;
   onMaxAgeChange: (maxAgeDays: number | undefined) => void;
@@ -43,6 +48,9 @@ export default function RecommendationsPanel({
   area,
   areaCounts,
   onAreaChange,
+  roleKind,
+  roleCounts,
+  onRoleKindChange,
   maxAgeDays,
   onMaxAgeChange,
 }: Props) {
@@ -149,8 +157,14 @@ export default function RecommendationsPanel({
           have dismissed before.
         </p>
         {/* A grid, not flex-wrap: the layout must not depend on how long the count is. */}
-        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_auto_minmax(0,1fr)] sm:items-center">
+        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center lg:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
           <LocationAreaFilter value={area} counts={areaCounts} onChange={onAreaChange} />
+          <SegmentedControl
+            label="Role type"
+            value={roleKind}
+            segments={ROLE_KINDS.map((kind) => ({ value: kind, label: ROLE_KIND_LABELS[kind], count: roleCounts[kind] }))}
+            onChange={onRoleKindChange}
+          />
           <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
             Posted
             <select

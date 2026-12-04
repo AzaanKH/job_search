@@ -35,6 +35,21 @@ export function runDataMigrations(database: Database.Database) {
   // Getro was not treated as an aggregator, so one employer posting it
   // listed under two portfolio companies stayed split and flagged.
   runOnce(database, "data:merge_aggregator_url_duplicates_v1", () => reattachUrlConflicts(database));
+  // Enrichment gave up on Greenhouse links that redirect to the client-rendered
+  // board or are blocked; it now reads those through the Greenhouse API.
+  runOnce(database, "data:retry_greenhouse_redirects_v1", () => retryGreenhouseRedirects(database));
+}
+
+function retryGreenhouseRedirects(database: Database.Database) {
+  const result = database
+    .prepare(
+      `UPDATE description_enrichment_queue
+       SET status = 'pending', attempts = 0, next_attempt_at = 0, updated_at = ?
+       WHERE status IN ('pending', 'failed') AND last_error IS NOT NULL
+         AND (url LIKE '%greenhouse.io/%' OR last_error LIKE 'Redirected to https://job-boards.greenhouse.io/%')`
+    )
+    .run(Date.now());
+  return { requeued: result.changes };
 }
 
 function reattachUrlConflicts(database: Database.Database) {
