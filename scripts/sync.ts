@@ -1,9 +1,12 @@
 import { loadEnvConfig } from "@next/env";
+import { syncCompanySignals } from "../src/lib/company-signals";
 import { discoverPostingContacts } from "../src/lib/contacts";
 import { DISCOVERY_SOURCES, syncDiscoverySources, type DiscoverySource } from "../src/lib/discovery-sync";
 import { syncActiveCompanies, syncDueCompanies } from "../src/lib/job-board-sync";
 import { checkpointDatabase, pruneSyncHistory } from "../src/lib/job-store";
 import { runDescriptionEnrichment, verifyPriorityListings } from "../src/lib/listing-verification";
+import { alertNotification } from "../src/lib/mail-alerts";
+import { checkMailForOutcomes, mailConfigFromEnv } from "../src/lib/mail-inbox";
 import { collectSyncDigest, digestAreaFromEnv, digestMessage, showDesktopNotification } from "../src/lib/sync-digest";
 import { syncJobTracker } from "../src/lib/tracker-sync";
 
@@ -11,7 +14,7 @@ loadEnvConfig(process.cwd());
 
 // Usage:
 //   npm run sync [-- --full] [--no-discovery] [--sources=simplify,adzuna]
-//                [--enrich=40] [--verify=25] [--no-direct] [--no-contacts] [--no-notify]
+//                [--enrich=40] [--verify=25] [--no-direct] [--no-contacts] [--no-notify] [--no-mail] [--no-signals]
 async function main() {
   const full = process.argv.includes("--full");
   const skipDiscovery = process.argv.includes("--no-discovery");
@@ -56,6 +59,37 @@ async function main() {
 
   const tracker = await syncJobTracker();
   process.stdout.write(`${JSON.stringify({ tracker }, null, 2)}\n`);
+
+  // Replies to applications, when a mailbox is configured. A mail failure
+  // (bad password, offline) must not fail the sync.
+  if (!process.argv.includes("--no-mail") && mailConfigFromEnv()) {
+    try {
+      const result = await checkMailForOutcomes();
+      // An assessment to take or an interview to schedule is announced at
+      // once, whatever SYNC_NOTIFY_AREA says; only --no-notify silences it.
+      const fresh = result.alerts.fresh;
+      const alerted = fresh.length && !process.argv.includes("--no-notify")
+        ? await showDesktopNotification({ ...alertNotification(fresh), url: "http://localhost:3000/applications#action-needed" })
+        : false;
+      const mail = {
+        scanned: result.scanned,
+        recorded: result.recorded.length,
+        toConfirm: result.suggested.length,
+        alerts: { new: result.alerts.found, closed: result.alerts.closed, announced: fresh.length, notified: alerted },
+        neverLogged: result.unlogged.found,
+      };
+      process.stdout.write(`${JSON.stringify({ mail }, null, 2)}\n`);
+    } catch (error) {
+      process.stdout.write(`${JSON.stringify({ mail: { error: error instanceof Error ? error.message : String(error) } }, null, 2)}\n`);
+    }
+  }
+
+  // Hiring signals for Leads: HN "Who is hiring?" and SEC Form D raises.
+  // Each source refreshes at most twice a day; failures are reported, not fatal.
+  if (!process.argv.includes("--no-signals")) {
+    const signals = await syncCompanySignals();
+    process.stdout.write(`${JSON.stringify({ signals }, null, 2)}\n`);
+  }
 
   // New matches since the last run, announced once (SYNC_NOTIFY_AREA).
   const notifyArea = process.argv.includes("--no-notify") ? null : digestAreaFromEnv();

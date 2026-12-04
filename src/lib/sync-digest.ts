@@ -59,12 +59,16 @@ export function digestMessage(digest: SyncDigest) {
 }
 
 /** Raises a Windows toast. Other platforms have no notifier; the digest is still printed by the sync. */
-export function showDesktopNotification(message: { title: string; body: string }, cwd = process.cwd()) {
+/** `url` is what a click opens; the script defaults to Matches. */
+export function showDesktopNotification(message: { title: string; body: string; url?: string }, cwd = process.cwd()) {
   if (process.platform !== "win32") return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     const child = spawn(
       "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(cwd, "scripts", "show-toast.ps1")],
+      [
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(cwd, "scripts", "show-toast.ps1"),
+        ...(message.url ? ["-Url", message.url] : []),
+      ],
       {
         // Text travels in the environment so it is never parsed as a command.
         env: { ...process.env, JOB_SEARCH_TOAST_TITLE: message.title, JOB_SEARCH_TOAST_BODY: message.body },

@@ -155,7 +155,7 @@ describe("triage on stored matches", () => {
     const { getTodaySummary } = await import("./today-summary");
     const now = Date.now();
     const before = getTodaySummary({ now, timezone: "America/Los_Angeles", dailyGoal: 3 });
-    expect(before).toMatchObject({ appliedToday: 0, dailyGoal: 3, quietApplications: 0, followUpsDue: 0, resumeFacts: 0 });
+    expect(before).toMatchObject({ appliedToday: 0, dailyGoal: 3, quietApplications: 0, followUpsDue: 0, mailToConfirm: 0, resumeFacts: 0 });
     expect(before.activeMatches).toBe(active().length);
     expect(before.newMatches).toBe(before.activeMatches);
 

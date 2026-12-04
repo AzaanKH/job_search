@@ -24,10 +24,32 @@ export default function TodayStrip({ summary }: { summary: TodaySummary }) {
           {summary.quietApplications}
         </Figure>
       </dl>
+      {summary.actionNeeded > 0 ? (
+        <Notice href="/applications#action-needed" action="See them" tone="urgent">
+          {summary.actionNeeded === 1
+            ? "An email asks you to take an online assessment or schedule an interview"
+            : `${summary.actionNeeded} emails ask you to take an online assessment or schedule an interview`}
+          {summary.nextDeadlineAt
+            ? `; the first is due ${new Date(summary.nextDeadlineAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}.`
+            : "."}
+        </Notice>
+      ) : null}
       {summary.quietApplications > 0 ? (
         <Notice href="/applications" action="Record what happened">
           {summary.quietApplications} {summary.quietApplications === 1 ? "application has" : "applications have"} had no
           recorded outcome for two weeks. Recording rejections and interviews is what lets the app show which sources work.
+        </Notice>
+      ) : null}
+      {summary.mailToConfirm > 0 ? (
+        <Notice href="/applications" action="Confirm them">
+          {summary.mailToConfirm} {summary.mailToConfirm === 1 ? "reply" : "replies"} in your inbox may be an interview,
+          assessment or offer.
+        </Notice>
+      ) : null}
+      {summary.unloggedApplications > 0 ? (
+        <Notice href="/applications#unlogged" action="Review them">
+          Your email shows {summary.unloggedApplications}{" "}
+          {summary.unloggedApplications === 1 ? "application" : "applications"} you never logged, so the funnel undercounts them.
         </Notice>
       ) : null}
       {summary.followUpsDue > 0 ? (
@@ -78,9 +100,25 @@ function Figure({
   );
 }
 
-function Notice({ href, action, children }: { href: string; action: string; children: ReactNode }) {
+function Notice({
+  href,
+  action,
+  tone,
+  children,
+}: {
+  href: string;
+  action: string;
+  /** Something with a deadline, shown above the rest. */
+  tone?: "urgent";
+  children: ReactNode;
+}) {
   return (
-    <p className="flex flex-col gap-2 rounded-md border border-pending/40 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
+    <p
+      className={cn(
+        "flex flex-col gap-2 rounded-md border px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between",
+        tone === "urgent" ? "border-destructive/50" : "border-pending/40"
+      )}
+    >
       <span>{children}</span>
       <Link href={href} className="shrink-0 font-medium underline underline-offset-2">
         {action}

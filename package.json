@@ -11,12 +11,14 @@
     "db:migrate": "drizzle-kit migrate",
     "sync": "tsx scripts/sync.ts",
     "sync:full": "tsx scripts/sync.ts --full",
+    "mail:check": "tsx scripts/check-mail.ts",
     "tracker:sync": "tsx scripts/sync-job-tracker.ts",
     "profiles:seed": "tsx scripts/seed-search-profiles.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "agent": "tsx scripts/agent.ts"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",
@@ -24,6 +26,7 @@
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "drizzle-orm": "^0.45.2",
+    "imapflow": "^2.12.1",
     "lucide-react": "1.21.0",
     "mammoth": "^1.13.0",
     "next": "16.2.9",

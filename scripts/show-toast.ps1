@@ -1,6 +1,6 @@
 # Shows a Windows toast for the sync digest. The text comes from the
 # environment (JOB_SEARCH_TOAST_TITLE / JOB_SEARCH_TOAST_BODY) and is
-# XML-escaped; clicking the toast opens the Matches page.
+# XML-escaped; clicking the toast opens -Url (the Matches page by default).
 param(
   [string]$Url = "http://localhost:3000/companies"
 )

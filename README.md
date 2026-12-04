@@ -25,6 +25,7 @@ Keep personal settings and credentials in `.env.local`, which Git ignores. Resta
 | `QUEUE_SIZE` | `10` roles per daily review queue. Try `5` for fewer applications or `15` if you can review more. The supported range is 1–50; it does not limit jobs fetched or the number of companies. |
 | `DAILY_APPLICATION_GOAL` | `5`. The daily application target shown at the top of the dashboard. |
 | `LAN_DEV_ORIGINS` | Blank unless you run `npm run dev:lan` to open the app from another device at home, such as a phone. List the addresses you open it from (`192.168.1.20,desktop.local`). The app has no sign-in, so use this only on a network you trust. |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Blank unless you want replies to applications read from your mailbox; see "Outcomes from email". |
 | `JOBBIE_CLI` | Absolute path to Jobbie's `jobbie.mjs` file, not an API key or a shell command. Optional. |
 | `CANDIDATE_PROFILE_SEED_PATH` | `./application-profile.local.json`. Seeds the candidate profile on first use; later changes must be saved through `/api/candidate-profile`. |
 | `PYTHON_BIN` | Python executable path, or leave blank to use `python` on Windows / `python3` elsewhere. Resume PDF export needs `python -m pip install reportlab`. |
@@ -60,7 +61,8 @@ Alternatively, upstream's `npx jobbie@latest install` installs its agent skill u
 6. **Prepare** (`/prepare/<job id>`) puts the steps between finding a role and submitting it on one page: how the posting's requirements line up with your approved evidence, a one-click tailored resume with its PDF check, saved contacts with an outreach draft, and the application itself. A match at an employer where you have a saved contact says so.
 7. **Resume**: upload your resume, check and approve the extracted text, then review and approve the evidence. Tailoring uses approved evidence. Create and export a variant when it is ready.
 8. **Search Profiles** controls Adzuna/USAJOBS queries, locations, exclusions, and freshness. Those searches require the matching credentials; these profiles do not change the direct company list or Simplify feeds.
-9. **Applications** records submitted applications and subsequent screening, interview, offer, rejection, or withdrawal events. **Sync Health** shows source errors and freshness.
+9. **Leads** shows companies hiring now or newly funded, and adds roles from job links you paste; see "Leads: who is hiring".
+10. **Applications** records submitted applications and subsequent screening, interview, offer, rejection, or withdrawal events. **Sync Health** shows source errors and freshness.
 
 Candidate eligibility is separate from search profiles. Education, graduation, internship availability, work authorization, and experience should reflect your actual situation. Edit them on **Profile** (`/profile`); saving creates a new version and re-evaluates open jobs. The same data is available through `GET`/`PUT /api/candidate-profile`. A seed file only initializes a profile; editing it does not overwrite an existing profile.
 
@@ -89,6 +91,23 @@ Listing feeds (`/api/discovery-feeds`):
 Malformed records are skipped and reported per feed (`lastReport`). Each source record keeps its hiring employer separately from its discovery source, along with the original listing as provenance. Sparse records are queued for description enrichment.
 
 Configure queries, locations, exclusions, freshness, and source selection at `/search-profiles`. Inspect failures and freshness at `/health`.
+
+## Leads: who is hiring
+
+**Leads** (`/leads`) lists companies that are hiring now or just raised money, grouped by company and ranked near-home first, then open to interns and new grads, then funded, then recent:
+
+- **Hacker News "Who is hiring?"**: the current and previous monthly threads, through the public Algolia HN API. Each post's first line (`Company | Role | Location | ...`) gives the company, places, and whether remote work is open to the US; the body is checked for interns and new grads. No key needed.
+- **SEC Form D**: a company files one within 15 days of selling stock, so it marks a fresh raise. EDGAR full-text search finds filings by state (`FORM_D_STATES`, default `WA`); pooled investment funds are dropped, and each filing's XML gives the amount sold, industry, and executive officers. SEC requires automated clients to identify themselves: set `SEC_USER_AGENT` to a name and contact email, or the source stays off. Non-technology industries are hidden unless asked for.
+
+**Track** puts a lead's company on Companies: a hosted job-board link (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Rippling, Gem, BambooHR, Workable, Breezy, Recruitee) starts syncing right away, and its postings flow into Matches. A homepage is added paused; `scripts/resolve-company-ats.ts` finds the board behind it. **Dismiss** hides the company, including its later signals. `npm run sync` refreshes both sources at most twice a day (`--no-signals` skips them); **Refresh now** forces it.
+
+**Add roles from links** on the same page takes job links you found anywhere, such as the employer links in Simplify recommendations. Each link is resolved to the employer's own board, which is added to Companies (or found there) and synced; the result says whether the posting reached Matches. A link on a company's own site (`careers.acme.com/jobs?gh_jid=...`) works when that company is already on Companies. The app never fetches the page the link came from.
+
+Not integrated, by their terms: TrueUp and Simplify's signed-in pages forbid automated access, including browser automation and AI agents.
+
+## Agents
+
+`AGENTS.md` explains the app to coding agents. `npm run agent -- <command>` prints read-only JSON for `status`, `matches`, `applications`, `mail`, `leads`, `companies`, and `health`; see the header of `scripts/agent.ts` for flags.
 
 ## Canonical jobs, eligibility, and verification
 
@@ -129,11 +148,57 @@ Open `/applications`:
 - Applications recorded before history was kept have no submission date and are excluded from timing until you set one (**Set applied date**).
 - Tracker feedback may include an optional `outcome` (`{type, occurredAt, notes}`). It is recorded once per `changeId`. The external job_tracker does not send it yet; that API change is out of this repo and needs its own review.
 
+### Outcomes from email
+
+The app can read replies to your applications from your mailbox and record what they say, so the funnel does not depend on you logging every rejection.
+
+Setup, for Gmail:
+
+1. Turn on 2-Step Verification for your Google account, then create an app password at `https://myaccount.google.com/apppasswords`.
+2. Add both to `.env.local` (Git ignores this file) and restart `npm run dev`:
+
+   ```
+   GMAIL_USER=you@gmail.com
+   GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
+   ```
+
+3. Run `npm run mail:check -- --dry-run`. It prints what it would record and writes nothing. When the output looks right, run `npm run mail:check`.
+
+After that, `npm run sync` checks mail on every run (skip with `--no-mail`), and **Check mail** on Applications runs it on demand.
+
+What it does:
+
+- The mailbox is opened read-only. Nothing is marked read, moved, labelled, or deleted.
+- It searches mail since your first application (later, since just before the last check) for application-related messages, skipping sent mail, chats, and the Promotions and Social tabs, and reads at most the first 12 KB of each.
+- A message is matched to an application by the employer's name in the sender or subject and, when you applied to several roles there, by the role title it quotes.
+- A rejection that matches exactly one application is recorded on its own. Anything else (a possible interview, assessment, or offer, or a rejection that does not say which role) appears under **From your inbox** on Applications, where you confirm it, change what it is, pick the role it is about, or dismiss it.
+- Stored: the outcome, its date, the sender name, the subject line, and the message ID (so a message is never counted twice). Message bodies are not stored.
+
+#### Assessments and interviews to act on
+
+The same check watches for email that asks you to do something: take an online assessment (HackerRank, CodeSignal, a take-home, a recorded video interview) or pick a time for an interview (a scheduling link, "share your availability"). These do not need a logged application.
+
+- A new request raises a Windows notification from the sync (or `npm run mail:check`); clicking it opens **Action needed** at the top of Applications. A notice on the Today strip stays up while any are open, with the nearest due date. `--no-notify` turns the notification off.
+- Each request shows the employer, the deadline when the email states one ("within 7 days", "by December 8"), and an **Open email** link to the message in Gmail. Mark it **Done** or **Not a request**.
+- A later "thanks for completing the challenge" email closes the request on its own. Reminders fold into the first request and move its deadline.
+- Requests older than three days when first read are not announced; one whose deadline has passed is filed as done.
+- Promises ("if you are selected, we will reach out to schedule an interview"), receipts, rejections, and newsletters are ignored. Stored: kind, employer guess, deadline, sender, subject, and message ID.
+
+#### Applications you never logged
+
+Applications made outside the app (through Simplify, or on an employer's site) still leave receipts and rejections in your mailbox. The mail check collects them under **Applied, never logged** on Applications, one entry per employer and role, so the funnel can count every application.
+
+- Each entry shows the employer, the role when an email names it, the application date from the receipt, and the rejection date if one came. A receipt and a later rejection for the same role are one entry.
+- **Log** adds the application with its real date and records the rejection. When the app already has the posting, that posting is used; otherwise a placeholder posting is added under a paused "Applications found in email" source, which never appears among matches. **Not mine** sets an entry aside. **Log all** logs the whole list after a confirmation.
+- Nothing is logged without you. Job alerts and mail about applications already logged are skipped; after an entry is logged, later mail about it is handled like any other reply.
+
+Limits: an app password grants full mailbox access, so keep `.env.local` private and delete the app password in your Google account to revoke it. Matching misses mail that names the employer nowhere in the sender or subject, and unusual wordings; those still need logging by hand. Other IMAP providers work with `MAIL_IMAP_HOST`, without Gmail's search narrowing.
+
 ## Synchronization
 
 - `npm run sync` synchronizes companies currently due according to priority and runs configured discovery sources.
 - `npm run sync:full` performs a full direct-board reconciliation and discovery run.
-- Flags: `--sources=simplify,jobbie,adzuna,usajobs`, `--no-direct`, `--no-discovery`, `--enrich=40` (description enrichment per run), `--verify=25` (availability checks per run), `--no-contacts` (skip the posting contact scan).
+- Flags: `--sources=simplify,jobbie,adzuna,usajobs`, `--no-direct`, `--no-discovery`, `--enrich=40` (description enrichment per run), `--verify=25` (availability checks per run), `--no-contacts` (skip the posting contact scan), `--no-mail`, `--no-signals` (skip Leads sources).
 - Priority 1 boards are due every 2 hours, priority 2 every 6 hours, and priorities 3–5 every 12 hours.
 - Jobs are only closed after two consecutive complete syncs fail to see them. Filtered, truncated, and search-based fetches never count misses.
 - Empty or implausibly small feeds are recorded as anomalies and do not modify stored jobs.
@@ -168,7 +233,9 @@ On Windows, open PowerShell as the current user and run:
 .\scripts\register-scheduled-sync.ps1
 ```
 
-This registers a hidden scheduled task every two hours. The application does not need to be open because the CLI writes directly to SQLite.
+This registers two scheduled tasks: **Job Search Sync** every hour, and **Job Search Mail** every 15 minutes, so an assessment invite or interview request reaches you quickly. While the mail task exists, the sync skips its own mail step. Change the timing with `-IntervalHours 2 -MailIntervalMinutes 30`; `-MailIntervalMinutes 0` removes the mail task and hands mail back to the sync. Run the script again after changing either.
+
+Both tasks run under `conhost --headless`, so no window opens. (`-WindowStyle Hidden` is not enough on Windows 11: when Windows Terminal is the default terminal, it opens a window anyway.) Each run's output goes to `data/last-sync.log` or `data/last-mail.log`. The application does not need to be open because the CLI writes directly to SQLite.
 
 ## Quality checks
 
