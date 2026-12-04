@@ -1,6 +1,8 @@
 import { locationAreasOf } from "@/lib/location-area";
 export const RECOMMENDATION_SCORE_THRESHOLD = 12;
 
+const QUANT_OR_RESEARCH_TRACK = /\b(quant(?:itative)?(?:[ -]+[a-z]+)?[ -]+developer|research engineer)\b/;
+
 export type JobScoreResult = {
   score: number;
   reasons: string[];
@@ -28,8 +30,14 @@ export function scoreJob(
     /\b(software|swe|sde|backend|back-end|full[- ]?stack|platform|infrastructure|cloud|devops|site reliability|sre|systems?|data engineer|developer tools?)\b/.test(
       roleGateText
     ) ||
-    /\b(ai|artificial intelligence|machine learning|ml)[ -]+(engineer(?:ing)?|developer|intern(?:ship)?)\b/.test(roleGateText) ||
-    /\b(engineering|technology|technical)\b/.test(departmentText);
+    /\b(ai|artificial intelligence|machine learning|ml|llm)[ -]+(engineer(?:ing)?|developer|intern(?:ship)?)\b/.test(roleGateText) ||
+    // "LLM Post-training Engineer": a qualifier may sit before engineer/developer.
+    /\b(ai|machine learning|ml|llm)(?:[ -]+[a-z]+){1,2}[ -]+(engineer|developer)\b/.test(roleGateText) ||
+    /\b(engineering|technology|technical)\b/.test(departmentText) ||
+    // Software-heavy internship tracks that name no "software" keyword:
+    // "Quantitative Developer Intern", "Research Engineer Intern". Full-time
+    // versions usually want years of experience or a PhD, so interns only.
+    (/\b(intern|internship|co-?op)\b/.test(titleText) && QUANT_OR_RESEARCH_TRACK.test(titleText));
 
   if (!isEngineeringRole) {
     return excluded(0, "Non-engineering role", "no engineering role signal");
@@ -121,6 +129,11 @@ export function scoreJob(
   if (/\b(intern|internship|co-op|coop)\b/.test(titleText)) {
     score += 5;
     reasons.push("Internship role");
+    // Their postings rarely use the backend/platform words scored above.
+    if (QUANT_OR_RESEARCH_TRACK.test(titleText)) {
+      score += 5;
+      reasons.push("Quant/research engineering track");
+    }
   } else if (/\b(early career|entry[- ]level|new grad|university grad|graduate|software engineer i\b|sde i\b|associate|junior)\b/.test(fullText)) {
     score += 5;
     reasons.push("Early-career level");

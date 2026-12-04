@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mergeJobbieResults, parseJobbieListings, parseSimplifyListings } from "./feed-adapters";
-import { checkListing, classifyListingResponse } from "./listing-verification";
+import { atsApiUrl, checkListing, classifyListingResponse } from "./listing-verification";
 
 const listing = {
   id: "b297094e-13b5-4f42-8a60-104b94d60d27",
@@ -113,5 +113,71 @@ describe("listing verification classifier", () => {
     const check = await checkListing("https://acme.com/jobs/1", failing);
     expect(check.result).toBe("inconclusive");
     expect(check.evidence).toContain("ECONNRESET");
+  });
+});
+
+describe("Greenhouse redirects", () => {
+  const description = "<p>" + "Build backend services in Go. ".repeat(10) + "</p>";
+  // Board pages redirect to the client-rendered job board; only the API has the posting.
+  const fakeFetch =
+    (finalUrl: string, api: Record<string, number>): typeof fetch =>
+    async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://boards-api.greenhouse.io/")) {
+        const status = api[url] ?? 404;
+        return new Response(status === 200 ? JSON.stringify({ content: description }) : "{}", { status });
+      }
+      const response = new Response("<html><div id=\"root\"></div></html>", { status: 200 });
+      Object.defineProperty(response, "url", { value: finalUrl });
+      return response;
+    };
+
+  it.each([
+    ["https://boards.greenhouse.io/acme/jobs/123?gh_jid=123", "https://boards-api.greenhouse.io/v1/boards/acme/jobs/123"],
+    ["https://job-boards.greenhouse.io/acme/jobs/123", "https://boards-api.greenhouse.io/v1/boards/acme/jobs/123"],
+    ["https://job-boards.greenhouse.io/embed/job_app?for=acme&token=456", "https://boards-api.greenhouse.io/v1/boards/acme/jobs/456"],
+    ["https://boards.greenhouse.io/embed/job_app?token=456", null],
+    ["https://evilgreenhouse.io/acme/jobs/123", null],
+  ])("maps %s to its API URL", (url, api) => {
+    expect(atsApiUrl(url)).toBe(api);
+  });
+
+  it("reads a redirected board link through the API and treats it as open", async () => {
+    const check = await checkListing(
+      "https://boards.greenhouse.io/acme/jobs/123?gh_jid=123",
+      fakeFetch("https://job-boards.greenhouse.io/acme/jobs/123?gh_jid=123", {
+        "https://boards-api.greenhouse.io/v1/boards/acme/jobs/123": 200,
+      })
+    );
+    expect(check.result).toBe("open");
+    expect(check.description).toContain("Build backend services in Go.");
+  });
+
+  it("learns the board for embed links from the redirect", async () => {
+    const check = await checkListing(
+      "https://boards.greenhouse.io/embed/job_app?token=456",
+      fakeFetch("https://job-boards.greenhouse.io/embed/job_app?for=acme&token=456", {
+        "https://boards-api.greenhouse.io/v1/boards/acme/jobs/456": 200,
+      })
+    );
+    expect(check.result).toBe("open");
+  });
+
+  it("reads the API when the board page blocks us", async () => {
+    const blockingFetch: typeof fetch = async (input) =>
+      String(input).startsWith("https://boards-api.greenhouse.io/")
+        ? new Response(JSON.stringify({ content: description }), { status: 200 })
+        : new Response("Forbidden", { status: 403 });
+    const check = await checkListing("https://job-boards.greenhouse.io/acme/jobs/123", blockingFetch);
+    expect(check.result).toBe("open");
+    expect(check.evidence).toContain("HTTP 403");
+  });
+
+  it("stays inconclusive when the API has no posting, never closed", async () => {
+    const check = await checkListing(
+      "https://boards.greenhouse.io/acme/jobs/123",
+      fakeFetch("https://job-boards.greenhouse.io/acme/jobs/123", {})
+    );
+    expect(check.result).toBe("inconclusive");
   });
 });

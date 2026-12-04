@@ -58,6 +58,29 @@ describe("scoreJob", () => {
     }
   );
 
+  it.each([
+    "Quantitative Developer Intern",
+    "Quant Developer / Quant Research Intern",
+    "Quantitative Strategy Developer Intern",
+    "Research Engineer Intern - Monetization Technology",
+    "LLM Post-training Engineer Intern - Research & Product",
+  ])("lets software-heavy internships through without a software keyword: %s", (title) => {
+    expect(scoreJob(title, ["New York, NY"], [], "Write C++ and Python").excludedReason).toBeUndefined();
+  });
+
+  it("scores a quant developer internship over the threshold from a trading-style description", () => {
+    const result = scoreJob("Quantitative Developer Intern", ["New York, NY"], [], "Low-latency trading systems in C++ and Python");
+    expect(result.reasons).toContain("Quant/research engineering track");
+    expect(result.score).toBeGreaterThanOrEqual(RECOMMENDATION_SCORE_THRESHOLD);
+  });
+
+  it.each(["Quantitative Developer", "Research Engineer", "AI Product Intern", "FPGA Engineer Intern"])(
+    "keeps the gate for non-intern quant/research titles and unrelated interns: %s",
+    (title) => {
+      expect(scoreJob(title, ["New York, NY"], [], "Write C++ and Python").excludedReason).toBe("Non-engineering role");
+    }
+  );
+
   it("still excludes senior AI engineering roles", () => {
     expect(scoreJob("Senior AI Engineer", ["Seattle, WA"], [], "Python backend services").excludedReason).toBe(
       "Seniority level excluded"

@@ -116,14 +116,19 @@ export async function checkListing(url: string, fetchImpl: typeof fetch = fetch)
       signal: AbortSignal.timeout(20_000),
     });
     const body = await response.text().catch(() => "");
-    const check = classifyListingResponse({
-      status: response.status,
-      body,
-      requestedUrl: url,
-      finalUrl: response.url || url,
-    });
-    if (check.result === "open" && !check.description) {
-      check.description = await fetchAtsDescription(url, fetchImpl).catch(() => undefined);
+    const finalUrl = response.url || url;
+    const check = classifyListingResponse({ status: response.status, body, requestedUrl: url, finalUrl });
+    // Pages can lack posting data (client-rendered boards that old Greenhouse
+    // links redirect to) or block us (SpaceX's board returns 403), while the
+    // ATS API still serves the posting. Embed links only name the board after
+    // the redirect, so both URLs are tried. A posting served by the API is live.
+    if (check.result !== "closed" && !check.description) {
+      const description = await fetchAtsDescriptionFromAny([finalUrl, url], fetchImpl);
+      if (description) {
+        return check.result === "open"
+          ? { ...check, description }
+          : { result: "open", httpStatus: response.status, evidence: `ATS API returned the posting (page: ${check.evidence})`, description };
+      }
     }
     return check;
   } catch (error) {
@@ -134,19 +139,46 @@ export async function checkListing(url: string, fetchImpl: typeof fetch = fetch)
   }
 }
 
-/** Public ATS APIs for pages that render client-side. */
-async function fetchAtsDescription(rawUrl: string, fetchImpl: typeof fetch) {
-  const url = new URL(rawUrl);
-  const segments = url.pathname.split("/").filter(Boolean);
-  let apiUrl: string | null = null;
-  if (/(^|\.)lever\.co$/.test(url.hostname) && segments.length >= 2) {
-    apiUrl = `https://api.lever.co/v0/postings/${segments[0]}/${segments[1]}`;
-  } else if (/greenhouse\.io$/.test(url.hostname) && segments.includes("jobs")) {
-    const board = segments[0];
-    const id = segments[segments.indexOf("jobs") + 1];
-    if (board && id) apiUrl = `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
+async function fetchAtsDescriptionFromAny(urls: string[], fetchImpl: typeof fetch) {
+  const apiUrls = [...new Set(urls.map(atsApiUrl).filter((apiUrl): apiUrl is string => !!apiUrl))];
+  for (const apiUrl of apiUrls) {
+    const description = await fetchAtsDescription(apiUrl, fetchImpl).catch(() => undefined);
+    if (description) return description;
   }
-  if (!apiUrl) return undefined;
+  return undefined;
+}
+
+/** Public ATS API URL for a posting page that renders client-side, if known. */
+export function atsApiUrl(rawUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (/(^|\.)lever\.co$/.test(url.hostname) && segments.length >= 2) {
+    return `https://api.lever.co/v0/postings/${segments[0]}/${segments[1]}`;
+  }
+  if (!/(^|\.)greenhouse\.io$/.test(url.hostname)) return null;
+  // `/embed/job_app?for=<board>&token=<id>`: the board is only known after
+  // the redirect fills in `for`.
+  if (segments[0] === "embed") {
+    const board = url.searchParams.get("for");
+    const id = url.searchParams.get("token");
+    return board && id && /^\d+$/.test(id) ? greenhouseApi(board, id) : null;
+  }
+  const jobsIndex = segments.indexOf("jobs");
+  const board = jobsIndex > 0 ? segments[0] : undefined;
+  const id = jobsIndex > 0 ? segments[jobsIndex + 1] : undefined;
+  return board && id && /^\d+$/.test(id) ? greenhouseApi(board, id) : null;
+}
+
+function greenhouseApi(board: string, id: string) {
+  return `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs/${id}`;
+}
+
+async function fetchAtsDescription(apiUrl: string, fetchImpl: typeof fetch) {
   const response = await fetchImpl(apiUrl, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
   if (!response.ok) return undefined;
   const data = (await response.json()) as { content?: string; descriptionPlain?: string; description?: string; lists?: Array<{ text?: string; content?: string }> };

@@ -2,6 +2,7 @@ import CompaniesClient from "@/app/companies/CompaniesClient";
 import {
   getMorningReportRoles,
   getRecommendationAreaCounts,
+  getRecommendationRoleCounts,
   getRecommendations,
   listCompanies,
 } from "@/lib/job-store";
@@ -22,6 +23,7 @@ export default function CompaniesPage() {
         maxAgeDays: DEFAULT_MATCH_AGE_DAYS,
       })}
       initialAreaCounts={getRecommendationAreaCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
+      initialRoleCounts={getRecommendationRoleCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
       initialToday={getTodaySummary()}
     />
   );
