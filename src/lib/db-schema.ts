@@ -618,6 +618,141 @@ export const applicationEvents = sqliteTable(
   ]
 );
 
+/**
+ * An outcome read from the mailbox that needs the user's confirmation.
+ * Only the sender and subject are kept, never the message body.
+ */
+export const mailOutcomeSuggestions = sqliteTable(
+  "mail_outcome_suggestions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: integer("created_at").notNull(),
+    applicationId: integer("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    eventType: text("event_type").notNull(),
+    occurredAt: integer("occurred_at").notNull(),
+    /** The message's Message-ID header: one suggestion per message. */
+    messageId: text("message_id").notNull(),
+    sender: text("sender").notNull(),
+    subject: text("subject").notNull(),
+    /** Why it was not recorded automatically. */
+    reason: text("reason").notNull(),
+    status: text("status").notNull().default("pending"),
+    resolvedAt: integer("resolved_at"),
+  },
+  (table) => [
+    uniqueIndex("mail_outcome_suggestions_message_unique").on(table.messageId),
+    index("idx_mail_outcome_suggestions_status").on(table.status),
+  ]
+);
+
+/**
+ * Email asking for action: an assessment to take or an interview to
+ * schedule. One row per message; reminders are kept as `reminder` rows so a
+ * message is never announced twice.
+ */
+export const mailAlerts = sqliteTable(
+  "mail_alerts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: integer("created_at").notNull(),
+    messageId: text("message_id").notNull(),
+    kind: text("kind").notNull(),
+    employer: text("employer").notNull(),
+    subject: text("subject").notNull(),
+    sender: text("sender").notNull(),
+    receivedAt: integer("received_at").notNull(),
+    deadlineAt: integer("deadline_at"),
+    phrase: text("phrase").notNull(),
+    applicationId: integer("application_id").references(() => applications.id, { onDelete: "set null" }),
+    /** open | done | dismissed | reminder */
+    status: text("status").notNull().default("open"),
+    resolvedAt: integer("resolved_at"),
+  },
+  (table) => [
+    uniqueIndex("mail_alerts_message_unique").on(table.messageId),
+    index("idx_mail_alerts_status").on(table.status, table.receivedAt),
+  ]
+);
+
+/**
+ * An application the mailbox shows but the app has no record of: a receipt
+ * ("thanks for applying") or a rejection for a role never logged. One row per
+ * employer and role; later mail about the same role updates it. Nothing is
+ * logged until the user says so.
+ */
+export const mailApplicationSuggestions = sqliteTable(
+  "mail_application_suggestions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    employer: text("employer").notNull(),
+    employerKey: text("employer_key").notNull(),
+    /** Empty when no email named the role. */
+    title: text("title").notNull().default(""),
+    titleKey: text("title_key").notNull().default(""),
+    appliedAt: integer("applied_at"),
+    rejectedAt: integer("rejected_at"),
+    rejectionMessageId: text("rejection_message_id"),
+    /** An existing posting for the same employer and role, when one is stored. */
+    canonicalJobId: integer("canonical_job_id").references(() => canonicalJobs.id, { onDelete: "set null" }),
+    messageIdsJson: text("message_ids_json").notNull().default("[]"),
+    subject: text("subject").notNull(),
+    sender: text("sender").notNull(),
+    /** pending | logged | dismissed */
+    status: text("status").notNull().default("pending"),
+    applicationId: integer("application_id").references(() => applications.id, { onDelete: "set null" }),
+    resolvedAt: integer("resolved_at"),
+  },
+  (table) => [
+    uniqueIndex("mail_application_suggestions_role_unique").on(table.employerKey, table.titleKey),
+    index("idx_mail_application_suggestions_status").on(table.status),
+  ]
+);
+
+export const companySignalSources = ["hn", "form_d"] as const;
+export const companySignalStatuses = ["new", "tracked", "dismissed"] as const;
+
+/**
+ * Evidence that a company is hiring or about to: a Hacker News "Who is
+ * hiring?" post, or an SEC Form D notice of money raised. Leads are these
+ * grouped by company; a decision (track, dismiss) applies to the company.
+ */
+export const companySignals = sqliteTable(
+  "company_signals",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    source: text("source", { enum: companySignalSources }).notNull(),
+    /** HN comment id or SEC accession number. */
+    externalId: text("external_id").notNull(),
+    company: text("company").notNull(),
+    companyKey: text("company_key").notNull(),
+    signalAt: integer("signal_at").notNull(),
+    headline: text("headline").notNull(),
+    detail: text("detail"),
+    location: text("location"),
+    local: integer("local").notNull().default(0),
+    remote: integer("remote").notNull().default(0),
+    entryLevel: integer("entry_level").notNull().default(0),
+    url: text("url").notNull(),
+    website: text("website"),
+    amountRaised: integer("amount_raised"),
+    industry: text("industry"),
+    status: text("status", { enum: companySignalStatuses }).notNull().default("new"),
+  },
+  (table) => [
+    uniqueIndex("company_signals_source_external_unique").on(table.source, table.externalId),
+    index("idx_company_signals_company").on(table.companyKey),
+    index("idx_company_signals_status").on(table.status, table.signalAt),
+    check("company_signals_source_check", sql`${table.source} IN ('hn', 'form_d')`),
+    check("company_signals_status_check", sql`${table.status} IN ('new', 'tracked', 'dismissed')`),
+  ]
+);
+
 export const appMetadata = sqliteTable("app_metadata", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),

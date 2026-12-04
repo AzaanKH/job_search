@@ -10,7 +10,7 @@ const lanOrigins = (process.env.LAN_DEV_ORIGINS ?? "")
 
 const nextConfig: NextConfig = {
   ...(lanOrigins.length ? { allowedDevOrigins: lanOrigins } : {}),
-  serverExternalPackages: ["better-sqlite3", "pdfjs-dist", "mammoth"],
+  serverExternalPackages: ["better-sqlite3", "pdfjs-dist", "mammoth", "imapflow"],
   async headers() {
     return [
       {

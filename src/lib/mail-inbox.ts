@@ -1,0 +1,214 @@
+// Reads application-related mail over IMAP. The mailbox is opened read-only:
+// nothing is marked read, moved, labelled, or deleted. Only messages that a
+// narrow search returns are fetched, and their text is handed to
+// mail-outcomes in memory; it is never written to disk.
+
+import { ImapFlow, type MessageStructureObject } from "imapflow";
+import { htmlToText } from "@/lib/html-text";
+import { recordMailAlerts } from "@/lib/mail-alerts";
+import { recordUnloggedApplications } from "@/lib/mail-unlogged";
+import {
+  loadMailApplications,
+  mailCheckStart,
+  markMailChecked,
+  processMailMessages,
+  type MailMessage,
+  type MailReport,
+} from "@/lib/mail-outcomes";
+
+export type MailConfig = { user: string; password: string; host: string; port: number };
+
+/** Enough of a message to classify it; rejections state their decision early. */
+const MAX_BODY_BYTES = 12_000;
+/** A first run reads everything since the first application. */
+const MAX_MESSAGES = 2000;
+/** Bodies are fetched this many messages per request; one request each took seconds. */
+const BODY_BATCH = 100;
+
+// Gmail search syntax, sent as X-GM-RAW. Sent mail and chats are excluded.
+const GMAIL_QUERY =
+  '-in:sent -in:chats -category:promotions -category:social {application applying applied candidacy interview assessment "next steps" recruiting}';
+
+/** Settings from the environment, or null when mail checking is not set up. */
+export function mailConfigFromEnv(env: Record<string, string | undefined> = process.env): MailConfig | null {
+  const user = env.GMAIL_USER?.trim();
+  // Google shows app passwords in groups of four separated by spaces.
+  const password = env.GMAIL_APP_PASSWORD?.replace(/\s+/g, "");
+  if (!user || !password) return null;
+  const port = Number(env.MAIL_IMAP_PORT?.trim() || 993);
+  return { user, password, host: env.MAIL_IMAP_HOST?.trim() || "imap.gmail.com", port: Number.isInteger(port) ? port : 993 };
+}
+
+export type TextPart = { part: string; html: boolean; encoding: string; charset: string };
+
+/** The text part to read: plain text when the message has one, otherwise HTML. */
+export function findTextPart(structure: MessageStructureObject | undefined): TextPart | null {
+  if (!structure) return null;
+  const parts: Array<TextPart & { type: string }> = [];
+  const walk = (node: MessageStructureObject) => {
+    if (node.disposition?.toLowerCase() === "attachment") return;
+    if (node.childNodes?.length) node.childNodes.forEach(walk);
+    else {
+      const type = node.type.toLowerCase();
+      parts.push({
+        part: node.part ?? "1",
+        type,
+        html: type === "text/html",
+        encoding: node.encoding?.toLowerCase() ?? "7bit",
+        charset: node.parameters?.charset ?? "utf-8",
+      });
+    }
+  };
+  walk(structure);
+  const found = parts.find((part) => part.type === "text/plain") ?? parts.find((part) => part.type === "text/html");
+  if (!found) return null;
+  const { part, html, encoding, charset } = found;
+  return { part, html, encoding, charset };
+}
+
+/**
+ * Raw part bytes as text. A batched fetch returns the part still encoded, and
+ * it may be cut off mid-way at the byte limit, so decoding is lenient.
+ */
+export function decodeBodyPart(raw: Buffer, encoding: string, charset: string): string {
+  let bytes = raw;
+  if (encoding === "base64") {
+    bytes = Buffer.from(raw.toString("latin1").replace(/[^A-Za-z0-9+/]/g, ""), "base64");
+  } else if (encoding === "quoted-printable") {
+    const text = raw.toString("latin1").replace(/=\r?\n/g, "");
+    const out: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const hex = text[i] === "=" ? text.slice(i + 1, i + 3) : "";
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        out.push(parseInt(hex, 16));
+        i += 2;
+      } else out.push(text.charCodeAt(i) & 0xff);
+    }
+    bytes = Buffer.from(out);
+  }
+  try {
+    return new TextDecoder(charset.trim().toLowerCase()).decode(bytes);
+  } catch {
+    // An unknown charset label; most mail is UTF-8 or ASCII anyway.
+    return bytes.toString("utf8");
+  }
+}
+
+export async function fetchApplicationMail(config: MailConfig, since: Date): Promise<MailMessage[]> {
+  const client = new ImapFlow({
+    host: config.host,
+    port: config.port,
+    secure: true,
+    auth: { user: config.user, pass: config.password },
+    logger: false,
+  });
+  try {
+    await client.connect();
+  } catch (error) {
+    // The library reports a refused sign-in as a bare "Command failed".
+    const failure = error as Error & { authenticationFailed?: boolean; responseText?: string };
+    throw new Error(
+      failure.authenticationFailed
+        ? "The mail server refused the sign-in. Check GMAIL_USER, and that GMAIL_APP_PASSWORD is an app password, not your account password."
+        : `Could not connect to ${config.host}: ${failure.responseText ?? failure.message}`
+    );
+  }
+  try {
+    // Gmail's "All Mail" also holds archived replies; its name is localized,
+    // so it is found by its special-use flag.
+    const folders = await client.list();
+    const folder = folders.find((entry) => entry.specialUse === "\\All")?.path ?? "INBOX";
+    const gmail = /gmail|googlemail/i.test(config.host);
+    const lock = await client.getMailboxLock(folder, { readOnly: true });
+    try {
+      const found = await client.search(gmail ? { since, gmraw: GMAIL_QUERY } : { since }, { uid: true });
+      const uids = (found || []).slice(-MAX_MESSAGES);
+      if (uids.length === 0) return [];
+
+      // Headers first, to learn which part of each message holds its text.
+      const headers = await client.fetchAll(uids, { envelope: true, bodyStructure: true, internalDate: true }, { uid: true });
+      const textParts = new Map(headers.map((header) => [header.uid, findTextPart(header.bodyStructure)]));
+
+      // Then the text parts in batches, grouped by part number, since one
+      // FETCH names the same part for every message in it.
+      const byPart = new Map<string, number[]>();
+      for (const [uid, textPart] of textParts) {
+        if (textPart) byPart.set(textPart.part, [...(byPart.get(textPart.part) ?? []), uid]);
+      }
+      const bodies = new Map<number, string>();
+      for (const [part, partUids] of byPart) {
+        for (let index = 0; index < partUids.length; index += BODY_BATCH) {
+          const batch = partUids.slice(index, index + BODY_BATCH);
+          const rows = await client.fetchAll(batch, { bodyParts: [{ key: part, maxLength: MAX_BODY_BYTES }] }, { uid: true });
+          for (const row of rows) {
+            const textPart = textParts.get(row.uid);
+            const raw = row.bodyParts?.get(part);
+            if (!textPart || !raw) continue;
+            const decoded = decodeBodyPart(raw, textPart.encoding, textPart.charset);
+            bodies.set(row.uid, textPart.html ? htmlToText(decoded) : decoded);
+          }
+        }
+      }
+
+      const messages: MailMessage[] = [];
+      for (const header of headers) {
+        const envelope = header.envelope;
+        const messageId = envelope?.messageId?.trim();
+        if (!envelope || !messageId) continue;
+        const sender = envelope.from?.[0];
+        const received = header.internalDate ?? envelope.date;
+        const date = received ? new Date(received).getTime() : Number.NaN;
+        if (!Number.isFinite(date)) continue;
+        const text = bodies.get(header.uid) ?? "";
+        messages.push({
+          messageId,
+          fromName: sender?.name ?? "",
+          fromAddress: sender?.address ?? "",
+          subject: envelope.subject ?? "",
+          text,
+          date,
+        });
+      }
+      return messages;
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => undefined);
+  }
+}
+
+export type MailCheckResult = MailReport & {
+  since: string;
+  dryRun: boolean;
+  alerts: ReturnType<typeof recordMailAlerts>;
+  /** Applications the mail shows that were never logged, offered on Applications. */
+  unlogged: ReturnType<typeof recordUnloggedApplications>;
+};
+
+/**
+ * One pass over the mailbox: read replies since the last check and record
+ * what they show. A dry run writes nothing and does not move the marker.
+ */
+export async function checkMailForOutcomes(
+  options: { dryRun?: boolean; since?: Date; config?: MailConfig; fetchMail?: typeof fetchApplicationMail } = {}
+): Promise<MailCheckResult> {
+  const config = options.config ?? mailConfigFromEnv();
+  if (!config) throw new Error("Mail checking is not set up: add GMAIL_USER and GMAIL_APP_PASSWORD to .env.local");
+  const start = options.since?.getTime() ?? mailCheckStart();
+  if (start === null) {
+    const empty = { found: 0, closed: 0, fresh: [] };
+    return { scanned: 0, alreadyHandled: 0, recorded: [], suggested: [], since: "", dryRun: !!options.dryRun, alerts: empty, unlogged: { found: 0, updated: 0 } };
+  }
+  const since = new Date(start);
+  const startedAt = Date.now();
+  const messages = await (options.fetchMail ?? fetchApplicationMail)(config, since);
+  // Alerts first: the outcome pass may record a rejection, and an alert
+  // should still be judged against the applications as they were.
+  const alerts = recordMailAlerts(messages, { dryRun: options.dryRun, selfAddress: config.user, applications: loadMailApplications() });
+  const report = processMailMessages(messages, { dryRun: options.dryRun });
+  // After outcomes, so mail about a logged application is never offered as a new one.
+  const unlogged = recordUnloggedApplications(messages, { dryRun: options.dryRun });
+  if (!options.dryRun) markMailChecked(startedAt);
+  return { ...report, since: since.toISOString().slice(0, 10), dryRun: !!options.dryRun, alerts, unlogged };
+}

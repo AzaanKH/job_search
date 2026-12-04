@@ -71,6 +71,34 @@
       "when": 1794895001811,
       "tag": "0009_dismissal_reasons",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1794901359396,
+      "tag": "0010_mail_outcome_suggestions",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796402289114,
+      "tag": "0011_company_signals",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796404210520,
+      "tag": "0012_mail_alerts",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796405785862,
+      "tag": "0013_mail_application_suggestions",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import type { ApplicationRecord, OutcomeEventType } from "@/lib/applications";
 import { cn } from "@/lib/utils";
 import type { FunnelDimension, FunnelGroup, FunnelReport, Rate } from "@/lib/funnel-analytics";
 import type { OutreachThread } from "@/lib/outreach";
+import MailSuggestions from "./MailSuggestions";
 
 const DIMENSIONS: Array<{ value: FunnelDimension; label: string }> = [
   { value: "source", label: "Source" },
@@ -151,6 +152,8 @@ export default function ApplicationsClient() {
 
   return (
     <div className="space-y-10">
+      <MailSuggestions onChanged={load} />
+
       <section className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>

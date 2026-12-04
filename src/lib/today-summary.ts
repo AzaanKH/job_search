@@ -23,6 +23,14 @@ export type TodaySummary = {
   /** Submitted over two weeks ago with no outcome recorded. */
   quietApplications: number;
   followUpsDue: number;
+  /** Replies found in the mailbox that are waiting to be confirmed. */
+  mailToConfirm: number;
+  /** Online assessments to take and interviews to schedule, from the mailbox. */
+  actionNeeded: number;
+  /** The earliest deadline among them, when one was stated. */
+  nextDeadlineAt: number | null;
+  /** Applications your email shows that were never logged, waiting for review. */
+  unloggedApplications: number;
   /** Approved experience, project and accomplishment facts; tailoring needs some. */
   resumeFacts: number;
 };
@@ -70,6 +78,11 @@ export function getTodaySummary(
       "SELECT COUNT(*) AS n FROM outreach_threads WHERE status = 'sent' AND follow_up_at IS NOT NULL AND follow_up_at <= ?",
       now
     ),
+    mailToConfirm: count("SELECT COUNT(*) AS n FROM mail_outcome_suggestions WHERE status = 'pending'"),
+    actionNeeded: count("SELECT COUNT(*) AS n FROM mail_alerts WHERE status = 'open'"),
+    nextDeadlineAt:
+      (database.prepare("SELECT MIN(deadline_at) AS at FROM mail_alerts WHERE status = 'open'").get() as { at: number | null }).at,
+    unloggedApplications: count("SELECT COUNT(*) AS n FROM mail_application_suggestions WHERE status = 'pending'"),
     resumeFacts: count(
       `SELECT COUNT(*) AS n FROM evidence_records
        WHERE review_status = 'approved' AND kind IN ('experience', 'project', 'accomplishment')`
