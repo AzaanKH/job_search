@@ -3,17 +3,33 @@
 //
 // Usage: npm run agent -- <command> [flags]
 //   status                          today's numbers, sync health, what needs attention
-//   matches [--limit=20] [--area=washington|seattle|all] [--role=<kind>]
+//   matches [--limit=20] [--area=washington|seattle|all] [--role=<kind>] [--size=smaller]
 //   applications [--open]           --open: no outcome recorded yet
 //   mail                            assessments and interviews to act on; replies waiting for confirmation;
 //                                   applications the mail shows that were never logged
 //   leads [--area=local|local_remote|all] [--source=hn|form_d] [--entry] [--status=new|tracked|dismissed] [--limit=30]
+//   hn [--area=local|local_remote|all] [--thread=<month>|all] [--entry] [--q=<text>] [--limit=30]
+//                                   Hacker News "Who is hiring?" posts: roles, pay, where to apply, every link
 //   companies [--active]
 //   health                          per-company sync freshness and failures
+//   job <canonicalJobId>            one posting in full: description, requirements vs approved facts, contacts
+//   contacts [--employer=<name>]    saved people and recruiting inboxes
+//   facts                           approved resume facts (what drafts and tailored resumes may claim)
+//   funnel [--by=source|channel|role_type|variant|outreach]
+//   targets                         target companies: matches, history, saved people, people searches
+//   brief                           a short Markdown digest to paste into a phone assistant (prints Markdown)
 
 import { loadEnvConfig } from "@next/env";
 import { listApplications } from "../src/lib/applications";
+import { listContacts, listContactsForJob } from "../src/lib/contacts";
+import { getDb } from "../src/lib/db";
+import { getApprovedEvidence } from "../src/lib/evidence-bank";
+import { getFunnelReport, type FunnelDimension } from "../src/lib/funnel-analytics";
+import { extractRequirements, matchRequirements } from "../src/lib/resume-suggestions";
+import { listTargets } from "../src/lib/targets";
+import { parseEmployerSize } from "../src/lib/employer-size";
 import { LEAD_AREAS, listLeads, type LeadArea, type LeadStatus, type SignalSource } from "../src/lib/company-signals";
+import { HN_AREAS, listHnPosts, listHnThreads, type HnArea } from "../src/lib/hn-hiring";
 import { getRecommendations, getSyncHealth, listCompanies } from "../src/lib/job-store";
 import { LOCATION_AREAS, type LocationArea } from "../src/lib/location-area";
 import { listMailAlerts } from "../src/lib/mail-alerts";
@@ -40,8 +56,15 @@ const COMMANDS: Record<string, () => unknown> = {
   matches() {
     const area = (flag("area") ?? "all") as LocationArea;
     if (!LOCATION_AREAS.includes(area)) throw new Error(`--area must be one of ${LOCATION_AREAS.join(", ")}`);
-    return getRecommendations({ status: "active", limit: number("limit", 20), area, roleKind: (flag("role") ?? "all") as RoleKind }).map((match) => ({
+    return getRecommendations({
+      status: "active",
+      limit: number("limit", 20),
+      area,
+      roleKind: (flag("role") ?? "all") as RoleKind,
+      employerSize: parseEmployerSize(flag("size") ?? null),
+    }).map((match) => ({
       id: match._id,
+      canonicalJobId: match.canonicalJobId,
       employer: match.employer ?? match.company,
       title: match.title,
       location: match.location,
@@ -82,6 +105,40 @@ const COMMANDS: Record<string, () => unknown> = {
         appliedAt: iso(suggestion.appliedAt),
         rejectedAt: iso(suggestion.rejectedAt),
         savedPosting: suggestion.posting?.title,
+      })),
+    };
+  },
+
+  hn() {
+    const area = (flag("area") ?? "local_remote") as HnArea;
+    if (!HN_AREAS.includes(area)) throw new Error(`--area must be one of ${HN_AREAS.join(", ")}`);
+    const threads = listHnThreads();
+    const thread = flag("thread") ?? threads[0]?.thread;
+    return {
+      threads,
+      thread: thread ?? null,
+      posts: listHnPosts({
+        thread: thread === "all" ? undefined : thread,
+        area,
+        entryLevelOnly: has("entry"),
+        query: flag("q"),
+        limit: number("limit", 30),
+      }).map((post) => ({
+        company: post.company,
+        stage: post.stage,
+        roles: post.roles,
+        location: post.location ?? undefined,
+        salary: post.salary,
+        employment: post.employment,
+        local: post.local,
+        remoteForUs: post.remote,
+        entryLevel: post.entryLevel,
+        onCompanies: post.onCompanies,
+        whereToApply: { url: post.whereToApply.url, note: post.whereToApply.note },
+        links: post.links.map((link) => ({ kind: link.kind, url: link.url })),
+        hnUrl: post.hnUrl,
+        postedAt: iso(post.postedAt),
+        body: post.body,
       })),
     };
   },
@@ -131,18 +188,159 @@ const COMMANDS: Record<string, () => unknown> = {
     const health = getSyncHealth();
     return { totals: health.totals, failing: health.companies.filter((company) => company.lastStatus && company.lastStatus !== "success") };
   },
+
+  job() {
+    const id = Number(process.argv[3]);
+    if (!Number.isInteger(id) || id <= 0) throw new Error("Usage: job <canonicalJobId> (the canonicalJobId from matches)");
+    const job = getDb()
+      .prepare(
+        `SELECT c.id, c.employer, c.title, c.location, c.role_type, c.eligibility_status, c.availability, c.user_state,
+                c.source_posted_at, j.url, COALESCE(r.description, j.description_snippet, '') AS description
+         FROM canonical_jobs c
+         LEFT JOIN monitored_jobs j ON j.id = c.primary_source_job_id
+         LEFT JOIN job_recommendations r ON r.canonical_job_id = c.id
+         WHERE c.id = ?`
+      )
+      .get(id) as
+      | {
+          id: number;
+          employer: string;
+          title: string;
+          location: string;
+          role_type: string | null;
+          eligibility_status: string | null;
+          availability: string;
+          user_state: string;
+          source_posted_at: number | null;
+          url: string | null;
+          description: string;
+        }
+      | undefined;
+    if (!job) throw new Error("Job not found");
+    const requirements = job.description ? matchRequirements(extractRequirements(job.description), getApprovedEvidence()) : [];
+    return {
+      id: job.id,
+      employer: job.employer,
+      title: job.title,
+      location: job.location,
+      roleType: job.role_type ?? undefined,
+      eligibility: job.eligibility_status ?? undefined,
+      open: job.availability !== "closed",
+      yourState: job.user_state,
+      postedAt: iso(job.source_posted_at),
+      url: job.url ?? undefined,
+      prepare: `/prepare/${job.id}`,
+      requirements: requirements.map((match) => ({
+        text: match.requirement.text,
+        importance: match.requirement.importance,
+        status: match.status,
+        missing: match.missingTechnologies.length ? match.missingTechnologies : undefined,
+        evidence: match.evidence.slice(0, 2).map((item) => item.statement),
+      })),
+      contacts: listContactsForJob(job.id).map(contactView),
+      description: job.description || undefined,
+    };
+  },
+
+  contacts() {
+    return listContacts({ employer: flag("employer") }).map(contactView);
+  },
+
+  facts() {
+    return getApprovedEvidence().map((record) => ({ kind: record.kind, statement: record.statement }));
+  },
+
+  funnel() {
+    const by = (flag("by") ?? "source") as FunnelDimension;
+    const report = getFunnelReport({ dimension: by });
+    const row = (group: typeof report.overall) => ({
+      group: group.label,
+      applied: group.submitted,
+      screening: group.screening.count,
+      interview: group.interview.count,
+      offer: group.offer.count,
+      rejected: group.rejected,
+      open: group.open,
+      responseRate: `${Math.round(group.screening.rate * 100)}%`,
+      fewApplications: group.lowSample || undefined,
+    });
+    return { by, overall: row(report.overall), groups: report.groups.map(row), notes: report.notes };
+  },
+
+  targets() {
+    return listTargets().map((target) => ({
+      employer: target.employer,
+      note: target.note,
+      board: target.board ? `${target.board.atsType}${target.board.failing ? " (failing)" : ""}` : "none",
+      activeMatches: target.activeMatches,
+      topMatches: target.topMatches,
+      applications: target.applications,
+      people: target.contacts.filter((contact) => contact.name),
+      peopleSearches: target.peopleSearches,
+    }));
+  },
+};
+
+/** Commands that print Markdown instead of JSON. */
+const TEXT_COMMANDS: Record<string, () => string> = {
+  brief() {
+    const today = getTodaySummary({});
+    const alerts = listMailAlerts();
+    const matches = getRecommendations({ status: "active", limit: 10, area: "washington" });
+    const funnel = getFunnelReport({ dimension: "channel" }).overall;
+    const targets = listTargets();
+    const lines = [
+      `# Job search brief, ${today.date}`,
+      "",
+      `- Applied today: ${today.appliedToday} of ${today.dailyGoal}. New matches: ${today.newMatches}. Follow-ups due: ${today.followUpsDue}.`,
+      `- So far: ${funnel.submitted} applications; ${funnel.screening.count} reached screening or further, ${funnel.interview.count} interviews, ${funnel.rejected} rejections, ${funnel.open} still open.`,
+    ];
+    if (alerts.length) {
+      lines.push("", "## Act on these first");
+      for (const alert of alerts) {
+        lines.push(`- ${alert.kind} from ${alert.employer}${alert.deadlineAt ? `, due ${iso(alert.deadlineAt)}` : ""}: ${alert.subject}`);
+      }
+    }
+    lines.push("", "## Top roles in Washington");
+    for (const match of matches) lines.push(`- ${match.employer ?? match.company}: ${match.title} (${match.location}) ${match.url}`);
+    const needPeople = targets.filter((target) => !target.contacts.some((contact) => contact.name) && target.activeMatches > 0);
+    if (needPeople.length) {
+      lines.push("", "## Target companies with open roles and nobody to contact yet");
+      for (const target of needPeople.slice(0, 8)) {
+        const best = target.topMatches[0];
+        lines.push(`- ${target.employer}: ${target.activeMatches} open${best ? `, best fit "${best.title}"` : ""}`);
+      }
+    }
+    return `${lines.join("\n")}\n`;
+  },
 };
 
 function main() {
   const command = process.argv[2];
+  if (command && TEXT_COMMANDS[command]) {
+    process.stdout.write(TEXT_COMMANDS[command]());
+    return;
+  }
   if (!command || command === "help" || !COMMANDS[command]) {
-    process.stdout.write(
-      `Usage: npm run agent -- <${Object.keys(COMMANDS).join("|")}> [flags]\nRead-only; see the header of scripts/agent.ts and AGENTS.md.\n`
-    );
+    const names = [...Object.keys(COMMANDS), ...Object.keys(TEXT_COMMANDS)];
+    process.stdout.write(`Usage: npm run agent -- <${names.join("|")}> [flags]\nRead-only; see the header of scripts/agent.ts and AGENTS.md.\n`);
     if (command && command !== "help") process.exitCode = 1;
     return;
   }
   process.stdout.write(`${JSON.stringify(COMMANDS[command](), null, 2)}\n`);
+}
+
+function contactView(contact: ReturnType<typeof listContacts>[number]) {
+  return {
+    employer: contact.employer,
+    name: contact.name,
+    title: contact.title,
+    email: contact.email,
+    profileUrl: contact.profileUrl,
+    relevance: contact.relevance,
+    confirmed: contact.confidence === "confirmed",
+    source: contact.sourceUrl,
+  };
 }
 
 function flag(name: string) {

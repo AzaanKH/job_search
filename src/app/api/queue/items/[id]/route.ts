@@ -1,4 +1,5 @@
 import { jsonError, parseId, readJson } from "@/lib/api";
+import { parseApplicationChannel } from "@/lib/application-channels";
 import { applyQueueAction, type QueueAction } from "@/lib/daily-queue";
 import { parseDismissReason } from "@/lib/dismiss-reasons";
 
@@ -22,7 +23,7 @@ function parseQueueAction(body: Record<string, unknown>): QueueAction {
         type: "apply",
         context: {
           resumeVariantId: typeof body.resumeVariantId === "string" ? body.resumeVariantId : undefined,
-          applicationChannel: typeof body.applicationChannel === "string" ? body.applicationChannel : undefined,
+          applicationChannel: parseApplicationChannel(body.applicationChannel),
         },
       };
     case "dismiss":

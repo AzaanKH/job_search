@@ -63,7 +63,7 @@ const DEGREE_RANK: Record<DegreeLevel, number> = {
 export function detectRoleType(title: string, seasons: string[] = []): RoleType {
   const text = title.toLowerCase();
   if (/\b(co-?op)\b/.test(text)) return "co_op";
-  if (/\b(intern|internship|apprentice(ship)?)\b/.test(text)) return "internship";
+  if (/\b(intern|internships?|apprentice(ships?)?)\b/.test(text)) return "internship";
   if (seasons.length > 0 && /\b(summer|fall|spring|winter)\b/.test(text)) return "internship";
   if (/\b(contract|contractor|temporary|temp)\b/.test(text)) return "contract";
   if (/\bpart[- ]time\b/.test(text)) return "part_time";

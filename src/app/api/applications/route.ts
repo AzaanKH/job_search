@@ -1,4 +1,5 @@
 import { jsonError, parseId, readJson } from "@/lib/api";
+import { parseApplicationChannel } from "@/lib/application-channels";
 import { listApplications, logApplication } from "@/lib/applications";
 
 export const runtime = "nodejs";
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
     const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
     const application = logApplication(parseId(String(body.canonicalJobId ?? "")), {
       submittedAt: typeof body.submittedAt === "number" ? body.submittedAt : undefined,
-      applicationChannel: text(body.applicationChannel),
+      applicationChannel: parseApplicationChannel(text(body.applicationChannel)),
       resumeVariantId: text(body.resumeVariantId),
     });
     return Response.json({ application }, { status: 201 });

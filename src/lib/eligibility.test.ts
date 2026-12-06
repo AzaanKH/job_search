@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CANDIDATE_PROFILE, normalizeCandidateProfile, profileFromApplicationSeed } from "./candidate-profile";
-import { evaluateEligibility } from "./eligibility";
+import { detectRoleType, evaluateEligibility } from "./eligibility";
 import { normalizeLocation } from "./locations";
 
 const student = normalizeCandidateProfile({
@@ -169,5 +169,17 @@ describe("hard eligibility", () => {
     expect(profile.location.preferredRegions).toEqual(["WA"]);
     expect(profile.workAuthorization.requiresSponsorship).toBe(false);
     expect(profile.education.enrollmentStatus).toBe("unknown");
+  });
+});
+
+describe("detectRoleType", () => {
+  it.each([
+    ["2027 Summer IT & Software Internships", "internship"],
+    ["Software Engineering Intern", "internship"],
+    ["Apprenticeships in Software Development", "internship"],
+    ["Software Engineer Co-op", "co_op"],
+    ["Software Engineer I", "full_time"],
+  ])("%s → %s", (title, roleType) => {
+    expect(detectRoleType(title)).toBe(roleType);
   });
 });

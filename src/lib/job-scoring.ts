@@ -30,6 +30,13 @@ export function scoreJob(
     /\b(software|swe|sde|backend|back-end|full[- ]?stack|platform|infrastructure|cloud|devops|site reliability|sre|systems?|data engineer|developer tools?)\b/.test(
       roleGateText
     ) ||
+    // Plain developer titles (".NET Developer", "Application Developer I",
+    // "Programmer Analyst") and engineer titles named for a software surface.
+    // Bare "Engineer" stays out: at aerospace boards it means hardware.
+    (/\b(developer|programmer)\b/.test(titleText) && !QUANT_OR_RESEARCH_TRACK.test(titleText)) ||
+    /\b(front[- ]?end|web|mobile|ios|android|product|integrations?|applications?|automation|data|analytics|security|test automation)[ -]+engineer\b/.test(
+      titleText
+    ) ||
     /\b(ai|artificial intelligence|machine learning|ml|llm)[ -]+(engineer(?:ing)?|developer|intern(?:ship)?)\b/.test(roleGateText) ||
     // "LLM Post-training Engineer": a qualifier may sit before engineer/developer.
     /\b(ai|machine learning|ml|llm)(?:[ -]+[a-z]+){1,2}[ -]+(engineer|developer)\b/.test(roleGateText) ||
@@ -37,7 +44,7 @@ export function scoreJob(
     // Software-heavy internship tracks that name no "software" keyword:
     // "Quantitative Developer Intern", "Research Engineer Intern". Full-time
     // versions usually want years of experience or a PhD, so interns only.
-    (/\b(intern|internship|co-?op)\b/.test(titleText) && QUANT_OR_RESEARCH_TRACK.test(titleText));
+    (/\b(intern|internships?|co-?op)\b/.test(titleText) && QUANT_OR_RESEARCH_TRACK.test(titleText));
 
   if (!isEngineeringRole) {
     return excluded(0, "Non-engineering role", "no engineering role signal");
@@ -57,7 +64,13 @@ export function scoreJob(
       "Customer-facing technical role excluded",
     ],
     [
-      /\b(sales|account executive|recruiter|talent|people|marketing|finance|legal|customer success|support|treasury|accounting|accountant|tax|payroll|analyst|high school)\b/,
+      // "Programmer Analyst" and "Programmer/Analyst" are developer jobs.
+      /\b(sales|account executive|recruiter|talent|people|marketing|finance|legal|customer success|support|treasury|accounting|accountant|tax|payroll|(?<!programmer[ /-])analyst|high school)\b/,
+      "Non-target function excluded",
+    ],
+    [
+      // Developer titles outside software.
+      /\b(business developer|real estate developer|land developer|property developer|cnc|plc|game designer)\b/,
       "Non-target function excluded",
     ],
   ];
@@ -126,7 +139,8 @@ export function scoreJob(
     reasons.push("Remote location");
   }
 
-  if (/\b(intern|internship|co-op|coop)\b/.test(titleText)) {
+  // "2027 Summer IT & Software Internships": one posting for several roles.
+  if (/\b(intern|internships?|co-op|coop)\b/.test(titleText)) {
     score += 5;
     reasons.push("Internship role");
     // Their postings rarely use the backend/platform words scored above.
@@ -134,19 +148,26 @@ export function scoreJob(
       score += 5;
       reasons.push("Quant/research engineering track");
     }
-  } else if (/\b(early career|entry[- ]level|new grad|university grad|graduate|software engineer i\b|sde i\b|associate|junior)\b/.test(fullText)) {
+  } else if (
+    /\b(early career|entry[- ]level|new grad|university grad|graduate|associate|junior)\b/.test(fullText) ||
+    /\b(engineer|developer|programmer|sde)\s*(?:i|1)\b/.test(titleText)
+  ) {
     score += 5;
     reasons.push("Early-career level");
   }
 
-  if (/\b(python|go|golang|java|typescript|node\.?js|c\+\+|postgres|redis|kafka)\b/.test(fullText)) {
+  if (/(?<![\w.])(python|go|golang|java|typescript|node\.?js|c\+\+|postgres|redis|kafka|c#|\.net|asp\.net|sql server)(?![\w#+])/.test(fullText)) {
     score += 2;
     reasons.push("Relevant technical stack");
   }
 
-  if (/\b(frontend|front-end|mobile|ios|android|qa|quality assurance|test engineer|solutions engineer|sales engineer)\b/.test(titleText)) {
+  if (/\b(qa|quality assurance|test engineer|solutions engineer|sales engineer)\b/.test(titleText)) {
     score -= 5;
     reasons.push("Less relevant role focus");
+  } else if (/\b(frontend|front-end|mobile|ios|android)\b/.test(titleText)) {
+    // Further from backend/cloud, but any software job builds experience.
+    score -= 2;
+    reasons.push("Frontend or mobile focus");
   }
 
   if (isOutsideUsLocation(`${titleText} ${locationText}`)) {
@@ -212,11 +233,80 @@ const DEFENSE_EMPLOYER_PREFIXES = [
 // Exact keys only: these names are too generic for prefix matching
 // ("integrate" must not catch "integrate io").
 const DEFENSE_EMPLOYERS_EXACT = new Set(["integrate"]);
+// Staffing agencies, IT-services outsourcers and consultancies: the candidate
+// works for them, not for the company the software is built for. Same
+// whole-word prefix matching as the defense list.
+const STAFFING_CONSULTING_EMPLOYER_PREFIXES = [
+  "accenture",
+  "actalent",
+  "adecco",
+  "aerotek",
+  "akkodis",
+  "allegis",
+  "apex systems",
+  "ascendion",
+  "aston carter",
+  "avanade",
+  "bain and",
+  "beacon hill",
+  "capgemini",
+  "cgi",
+  "cognizant",
+  "collabera",
+  "cybercoders",
+  "deloitte",
+  "dxc",
+  "eliassen",
+  "epam",
+  "ernst and young",
+  "experis",
+  "globant",
+  "guidehouse",
+  "harvey nash",
+  "hcl",
+  "hcltech",
+  "infosys",
+  "insight global",
+  "jobot",
+  "kelly services",
+  "kforce",
+  "kpmg",
+  "ltimindtree",
+  "manpower",
+  "mastech",
+  "mckinsey",
+  "modis",
+  "ntt data",
+  "nucleusteq",
+  "perficient",
+  "pricewaterhousecoopers",
+  "protiviti",
+  "publicis sapient",
+  "pwc",
+  "randstad",
+  "revature",
+  "robert half",
+  "slalom",
+  "smoothstack",
+  "sogeti",
+  "synergisticit",
+  "tech mahindra",
+  "teksystems",
+  "thoughtworks",
+  "virtusa",
+  "west monroe",
+  "wipro",
+  "yoh",
+];
+const STAFFING_CONSULTING_EMPLOYERS_EXACT = new Set(["ey", "nova talent", "sourcedirect talent"]);
+// "Cambridge Consultants", "North Star Staffing Solutions". Not bare "consult"
+// or "recruit": Morning Consult and ZipRecruiter build their own products.
+const STAFFING_CONSULTING_WORDS = /\b(consulting|consultancy|consultants|staffing|recruitment)\b/;
 // Boards dominated by unlevelled experienced roles ("Software Development
 // Engineer"): keep only titles that name an early-career track or class year.
 const EARLY_CAREER_ONLY_EMPLOYERS = new Set(["amazon"]);
 const EARLY_CAREER_TITLE =
-  /\b(intern|internship|co-?op|early career|new grad|university|entry[- ]level|20\d\d)\b/;
+  /\b(intern|internships?|co-?op|early career|new grad|university|entry[- ]level|20\d\d)\b/;
 
 /** Exclusion reason imposed by employer policy, or undefined. */
 export function employerExclusion(employerKey: string | null | undefined, title: string) {
@@ -227,6 +317,15 @@ export function employerExclusion(employerKey: string | null | undefined, title:
     DEFENSE_EMPLOYER_PREFIXES.some((prefix) => employerKey === prefix || employerKey.startsWith(`${prefix} `))
   ) {
     return "Defense employer";
+  }
+  if (
+    STAFFING_CONSULTING_EMPLOYERS_EXACT.has(employerKey) ||
+    STAFFING_CONSULTING_WORDS.test(employerKey) ||
+    STAFFING_CONSULTING_EMPLOYER_PREFIXES.some(
+      (prefix) => employerKey === prefix || employerKey.startsWith(`${prefix} `)
+    )
+  ) {
+    return "Staffing or consulting employer";
   }
   if (EARLY_CAREER_ONLY_EMPLOYERS.has(employerKey) && !EARLY_CAREER_TITLE.test(title.toLowerCase())) {
     return "No early-career signal for this employer";

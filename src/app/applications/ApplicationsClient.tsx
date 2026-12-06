@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { APPLICATION_CHANNEL_LABELS, APPLICATION_CHANNELS, applicationChannelLabel, type ApplicationChannel } from "@/lib/application-channels";
 import type { ApplicationRecord, OutcomeEventType } from "@/lib/applications";
 import { cn } from "@/lib/utils";
 import type { FunnelDimension, FunnelGroup, FunnelReport, Rate } from "@/lib/funnel-analytics";
@@ -123,6 +124,17 @@ export default function ApplicationsClient() {
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to save the date");
+    }
+  };
+
+  const setChannel = async (applicationId: number, applicationChannel: ApplicationChannel) => {
+    try {
+      await request(`/api/applications/${applicationId}`, { method: "PATCH", body: JSON.stringify({ applicationChannel }) });
+      // Reload so the funnel's channel breakdown counts it too.
+      await load();
+      toast.success(`Recorded: ${APPLICATION_CHANNEL_LABELS[applicationChannel]}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to record how you applied");
     }
   };
 
@@ -283,6 +295,7 @@ export default function ApplicationsClient() {
                 onLog={logOutcome}
                 onDelete={deleteEvent}
                 onSetSubmitted={setSubmitted}
+                onSetChannel={setChannel}
               />
             ))}
           </ul>
@@ -346,11 +359,13 @@ function ApplicationRow({
   onLog,
   onDelete,
   onSetSubmitted,
+  onSetChannel,
 }: {
   application: ApplicationRecord;
   onLog: (applicationId: number, type: OutcomeEventType, date: string) => Promise<void>;
   onDelete: (applicationId: number, eventId: number) => Promise<void>;
   onSetSubmitted: (applicationId: number, date: string) => Promise<void>;
+  onSetChannel: (applicationId: number, channel: ApplicationChannel) => Promise<void>;
 }) {
   const [date, setDate] = useState("");
   const [now] = useState(() => Date.now());
@@ -363,7 +378,7 @@ function ApplicationRow({
     ["Source", application.discoverySource],
     ["Role type", application.roleCategory?.replace(/_/g, " ")],
     ["Resume", application.resumeVariantId],
-    ["Channel", application.applicationChannel],
+    ["Channel", application.applicationChannel ? applicationChannelLabel(application.applicationChannel) : undefined],
     ["Outreach", application.outreachThreads ? String(application.outreachThreads) : undefined],
   ].filter((fact): fact is [string, string] => !!fact[1]);
   const outcomes = application.events.filter((event) => event.eventType !== "submitted");
@@ -442,6 +457,22 @@ function ApplicationRow({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        {application.applicationChannel ? null : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" title="Needed to compare which way of applying gets replies">
+                How applied? <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {APPLICATION_CHANNELS.map((channel) => (
+                <DropdownMenuItem key={channel} onSelect={() => void onSetChannel(application.id, channel)}>
+                  {APPLICATION_CHANNEL_LABELS[channel]}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {application.submittedAt ? null : (
           <Button
             size="sm"

@@ -1,4 +1,5 @@
 export { htmlToText } from "@/lib/html-text";
+import { WorkdayCoolingDown, workdayCooldownUntil, workdayFetch } from "@/lib/workday-lane";
 import { detectBigEmployer, fetchBigEmployerJobs } from "@/lib/big-employer-boards";
 import { htmlToText } from "@/lib/html-text";
 import {
@@ -108,6 +109,8 @@ type WorkdayBoard = {
   origin: string;
   tenant: string;
   site: string;
+  /** From `?q=` on the careers URL: large boards are searched rather than listed whole. */
+  searchText?: string;
 };
 
 const workdayCxsBaseEndpoint = (board: WorkdayBoard) =>
@@ -363,6 +366,13 @@ const DEFAULT_SMARTRECRUITERS_COUNTRY = "us";
 const SMARTRECRUITERS_MAX_POSTING_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 const DEFAULT_WORKDAY_PAGE_LIMIT = 20;
 const MAX_WORKDAY_PAGES = 100;
+/**
+ * Full postings fetched per Workday board per run. Postings whose description
+ * is already stored are not fetched again, so this only limits new ones.
+ */
+const WORKDAY_DETAIL_FETCH_LIMIT = 15;
+/** Workday boards synced per scheduled run; the rest wait for the next hour. */
+export const WORKDAY_BOARDS_PER_RUN = 5;
 
 export async function syncCompany(
   companyId: number,
@@ -380,7 +390,25 @@ export async function syncActiveCompanies(
   options: FetchOptions & { limit?: number } = {}
 ): Promise<SyncAllResult> {
   const companies = listActiveSupportedCompanies(options.limit);
-  const results = await mapWithConcurrency(companies, 4, async (company) => {
+  return { checkedCompanies: companies.length, results: await syncBoards(companies, options) };
+}
+
+export async function syncDueCompanies(
+  options: FetchOptions & { limit?: number } = {}
+): Promise<SyncAllResult> {
+  const companies = takeWorkdayShare(listDueSupportedCompanies(Date.now(), options.limit ?? 50));
+  return { checkedCompanies: companies.length, results: await syncBoards(companies, options) };
+}
+
+/**
+ * Four boards at a time, except Workday boards, which go one after another
+ * beside the others: they share one rate limit, and a board started in
+ * parallel would fail the moment another one tripped it.
+ */
+async function syncBoards(companies: MonitoredCompany[], options: FetchOptions) {
+  const syncOrReport = async (company: MonitoredCompany) => {
+    const deferred = deferWhileWorkdayCools(company);
+    if (deferred) return deferred;
     try {
       return { ok: true as const, ...(await syncOneCompany(company, options)) };
     } catch (error) {
@@ -390,30 +418,35 @@ export async function syncActiveCompanies(
         error: error instanceof Error ? error.message : `Unable to sync ${company.atsType} board`,
       };
     }
-  });
-
-  return {
-    checkedCompanies: companies.length,
-    results,
   };
+  const [others, workday] = await Promise.all([
+    mapWithConcurrency(companies.filter((company) => company.atsType !== "workday"), 4, syncOrReport),
+    mapWithConcurrency(companies.filter((company) => company.atsType === "workday"), 1, syncOrReport),
+  ]);
+  return [...others, ...workday];
 }
 
-export async function syncDueCompanies(
-  options: FetchOptions & { limit?: number } = {}
-): Promise<SyncAllResult> {
-  const companies = listDueSupportedCompanies(Date.now(), options.limit ?? 50);
-  const results = await mapWithConcurrency(companies, 4, async (company) => {
-    try {
-      return { ok: true as const, ...(await syncOneCompany(company, options)) };
-    } catch (error) {
-      return {
-        ok: false as const,
-        company: company.company,
-        error: error instanceof Error ? error.message : "Unable to sync board",
-      };
-    }
-  });
-  return { checkedCompanies: companies.length, results };
+/**
+ * Due boards with at most WORKDAY_BOARDS_PER_RUN Workday ones (all share one
+ * rate limit). The due list is most-overdue first, so the rest go next run and
+ * Workday boards spread across the hours instead of all coming due together.
+ */
+function takeWorkdayShare(companies: MonitoredCompany[]) {
+  let workday = 0;
+  return companies.filter((company) => company.atsType !== "workday" || ++workday <= WORKDAY_BOARDS_PER_RUN);
+}
+
+/**
+ * A Workday board is skipped, not failed, while Workday is cooling down: no
+ * sync run is recorded, so its failure count and schedule stay as they were.
+ * Checked just before each board, so a cooldown that starts mid-run applies
+ * to the Workday boards still waiting.
+ */
+function deferWhileWorkdayCools(company: MonitoredCompany) {
+  if (company.atsType !== "workday") return null;
+  const until = workdayCooldownUntil();
+  if (!until) return null;
+  return { ok: false as const, company: company.company, error: new WorkdayCoolingDown(until).message };
 }
 
 async function syncOneCompany(company: MonitoredCompany, options: FetchOptions) {
@@ -874,24 +907,37 @@ async function fetchWorkdayJobs(
   const listJobs: WorkdaySummaryJob[] = [];
   let total: number | undefined;
   let exhausted = false;
+  if (board.searchText && options.feed) markIncomplete(options.feed, `Workday search for "${board.searchText}"`);
 
   for (let page = 0; page < MAX_WORKDAY_PAGES; page += 1) {
     const offset = page * DEFAULT_WORKDAY_PAGE_LIMIT;
-    const response = await fetchWithRetry(workdayJobsEndpoint(board), {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        appliedFacets: {},
-        limit: DEFAULT_WORKDAY_PAGE_LIMIT,
-        offset,
-        searchText: "",
-      }),
-    });
+    let response: Response;
+    try {
+      response = await workdayFetch(workdayJobsEndpoint(board), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appliedFacets: {},
+          limit: DEFAULT_WORKDAY_PAGE_LIMIT,
+          offset,
+          searchText: board.searchText ?? "",
+        }),
+      });
+    } catch (error) {
+      // Keep the pages already read; a partial feed never closes postings.
+      if (!(error instanceof WorkdayCoolingDown) || page === 0) throw error;
+      if (options.feed) markIncomplete(options.feed, `Workday page ${page + 1} not read: ${error.message}`);
+      break;
+    }
 
+    if (!response.ok && page > 0) {
+      // Keep the pages already read; a partial feed never closes postings.
+      await response.body?.cancel().catch(() => undefined);
+      if (options.feed) markIncomplete(options.feed, `Workday page ${page + 1} failed: ${response.status}`);
+      break;
+    }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(
         `Workday request failed for ${company.company}: ${response.status} ${response.statusText}`
       );
@@ -902,7 +948,8 @@ async function fetchWorkdayJobs(
       throw new Error(`Workday response for ${company.company} did not include jobs`);
     }
 
-    total = typeof data.total === "number" ? data.total : total;
+    // Workday reports the real total on the first page only; later pages say 0.
+    if (page === 0 && typeof data.total === "number") total = data.total;
     listJobs.push(...data.jobPostings);
 
     if (
@@ -919,19 +966,34 @@ async function fetchWorkdayJobs(
     .map((job) => normalizeWorkdaySummary(job, board))
     .filter((job) => job !== null);
   const detailedJobs = new Map<string, FetchedJob>();
+  const detailLimit = Math.min(options.detailFetchLimit, WORKDAY_DETAIL_FETCH_LIMIT);
+  const candidates = sortDetailCandidates(summaryJobs);
+  const known = toKnownJobMap(
+    listKnownJobsForSyncCandidates(company._id, candidates.map((job) => job.externalJobId))
+  );
   let detailFetches = 0;
 
-  for (const summaryJob of sortDetailCandidates(summaryJobs)) {
-    if (detailFetches >= options.detailFetchLimit) {
-      break;
+  for (const summaryJob of candidates) {
+    // Workday lists no update time, so a stored description is reused as is;
+    // the posting's text rarely changes, and rescoring rereads it.
+    const stored = known.get(summaryJob.externalJobId);
+    if (stored?.descriptionHash) {
+      detailedJobs.set(summaryJob.externalJobId, applyCachedDetail(summaryJob, stored));
+      continue;
     }
-
-    const detailJob = await fetchWorkdayJobDetail(
-      board,
-      summaryJob.externalJobId
-    ).catch(() => null);
+    if (detailFetches >= detailLimit) continue;
     detailFetches += 1;
 
+    let detailJob: WorkdayDetailJob | null;
+    try {
+      detailJob = await fetchWorkdayJobDetail(board, summaryJob.externalJobId);
+    } catch (error) {
+      if (error instanceof WorkdayCoolingDown) {
+        detailFetches = detailLimit;
+        continue;
+      }
+      detailJob = null;
+    }
     if (!detailJob) continue;
 
     const normalizedDetail = normalizeWorkdayJob(summaryJob, detailJob, board);
@@ -952,13 +1014,10 @@ async function fetchWorkdayJobDetail(
   board: WorkdayBoard,
   externalPath: string
 ): Promise<WorkdayDetailJob> {
-  const response = await fetchWithRetry(workdayJobDetailEndpoint(board, externalPath), {
-    headers: {
-      Accept: "application/json",
-    },
-  });
+  const response = await workdayFetch(workdayJobDetailEndpoint(board, externalPath));
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(
       `Workday detail request failed for ${board.tenant}/${board.site}${externalPath}: ${response.status} ${response.statusText}`
     );
@@ -2149,7 +2208,8 @@ function parseWorkdayBoard(company: MonitoredCompany): WorkdayBoard {
     );
   }
 
-  return { origin, tenant, site };
+  const searchText = new URL(company.careersUrl).searchParams.get("q")?.trim() || undefined;
+  return { origin, tenant, site, searchText };
 }
 
 function parseWorkdayBoardUrl(careersUrl: string) {
@@ -2278,8 +2338,11 @@ async function fetchWithRetry(
       if (response.status !== 429 && response.status < 500) return response;
       lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
       if (attempt === attempts - 1) return response;
-      const retryAfter = Number(response.headers.get("retry-after"));
-      await delay(Number.isFinite(retryAfter) ? retryAfter * 1000 : 400 * 2 ** attempt);
+      // Release the connection before retrying; an unread body leaves it half-used.
+      await response.body?.cancel().catch(() => undefined);
+      // A missing header is Number(null) = 0, which would retry at once.
+      const retryAfter = Number(response.headers.get("retry-after") ?? Number.NaN);
+      await delay(retryAfter > 0 ? Math.min(retryAfter, 30) * 1000 : 1000 * 2 ** attempt);
     } catch (error) {
       lastError = error;
       if (attempt === attempts - 1) throw error;

@@ -6,6 +6,7 @@
 // ones (timeouts, 5xx, unknown pages) are recorded but never close anything.
 
 import { getDb } from "@/lib/db";
+import { isWorkdayUrl, WorkdayCoolingDown, workdayCooldownUntil, workdayFetch } from "@/lib/workday-lane";
 import { extractJsonLdJobPostings, htmlToText } from "@/lib/job-board-sync";
 import {
   applyEnrichedDescription,
@@ -109,6 +110,10 @@ export function classifyListingResponse(input: {
 }
 
 export async function checkListing(url: string, fetchImpl: typeof fetch = fetch): Promise<ListingCheck> {
+  // Workday pages render in the browser and sit behind a shared rate limit:
+  // read the posting from its JSON API, in the Workday lane.
+  const workdayApi = isWorkdayUrl(url) ? workdayPostingApiUrl(url) : null;
+  if (workdayApi) return checkWorkdayListing(url, workdayApi);
   try {
     const response = await fetchImpl(url, {
       redirect: "follow",
@@ -137,6 +142,51 @@ export async function checkListing(url: string, fetchImpl: typeof fetch = fetch)
       evidence: `Request failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+/** Workday's JSON endpoint for a posting page (`.../en-US/External/job/Seattle-WA/Title_R1`), or null. */
+export function workdayPostingApiUrl(rawUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const tenant = url.hostname.match(/^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i)?.[1];
+  const segments = url.pathname.split("/").filter(Boolean);
+  const jobIndex = segments.indexOf("job");
+  if (!tenant || jobIndex < 1) return null;
+  const site = segments[jobIndex - 1];
+  if (/^[a-z]{2}-[a-z]{2}$/i.test(site)) return null;
+  return `${url.origin}/wday/cxs/${tenant}/${site}/${segments.slice(jobIndex).join("/")}`;
+}
+
+async function checkWorkdayListing(url: string, apiUrl: string): Promise<ListingCheck> {
+  const cooling = workdayCooldownUntil();
+  if (cooling) return { result: "inconclusive", evidence: new WorkdayCoolingDown(cooling).message };
+  try {
+    const response = await workdayFetch(apiUrl);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return classifyListingResponse({ status: response.status, body: "", requestedUrl: url, finalUrl: url });
+    }
+    const data = (await response.json()) as { jobPostingInfo?: { title?: string; jobDescription?: string } };
+    const posting = data.jobPostingInfo;
+    if (!posting?.title) {
+      return { result: "inconclusive", httpStatus: response.status, evidence: "Workday API returned no posting" };
+    }
+    const description = posting.jobDescription ? htmlToText(posting.jobDescription) : undefined;
+    return { result: "open", httpStatus: response.status, evidence: "Workday API returned the posting", description };
+  } catch (error) {
+    return {
+      result: "inconclusive",
+      evidence: error instanceof WorkdayCoolingDown ? error.message : `Request failed: ${errorText(error)}`,
+    };
+  }
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function fetchAtsDescriptionFromAny(urls: string[], fetchImpl: typeof fetch) {

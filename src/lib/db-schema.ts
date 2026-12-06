@@ -743,6 +743,13 @@ export const companySignals = sqliteTable(
     amountRaised: integer("amount_raised"),
     industry: text("industry"),
     status: text("status", { enum: companySignalStatuses }).notNull().default("new"),
+    /** HN: the whole post as text, paragraphs kept. */
+    body: text("body"),
+    /** HN: every link and email in the post, classified ([{ url, kind, label }]). */
+    linksJson: text("links_json"),
+    /** HN: the thread's month ("December 2026"). */
+    thread: text("thread"),
+    author: text("author"),
   },
   (table) => [
     uniqueIndex("company_signals_source_external_unique").on(table.source, table.externalId),

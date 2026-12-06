@@ -4,6 +4,7 @@
 // the job's status field only holds the latest human state.
 
 import type Database from "better-sqlite3";
+import type { ApplicationChannel } from "@/lib/application-channels";
 import { getDb } from "@/lib/db";
 import { setJobStatus } from "@/lib/job-store";
 
@@ -93,6 +94,24 @@ export function setSubmissionDate(applicationId: number, submittedAt: number, da
   database
     .prepare("UPDATE application_events SET occurred_at = ? WHERE application_id = ? AND event_type = 'submitted'")
     .run(submittedAt, applicationId);
+  return getApplication(applicationId, database)!;
+}
+
+/**
+ * Records how an application was submitted when that was never recorded.
+ * A recorded channel is attribution and stays as it was.
+ */
+export function setApplicationChannel(applicationId: number, channel: ApplicationChannel, database: Database.Database = getDb()) {
+  const row = database.prepare("SELECT application_channel FROM applications WHERE id = ?").get(applicationId) as
+    | { application_channel: string | null }
+    | undefined;
+  if (!row) throw new Error("Application not found");
+  if (row.application_channel && row.application_channel !== channel) {
+    throw new Error("This application already records how you applied");
+  }
+  database
+    .prepare("UPDATE applications SET application_channel = ?, updated_at = ? WHERE id = ?")
+    .run(channel, Date.now(), applicationId);
   return getApplication(applicationId, database)!;
 }
 

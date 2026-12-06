@@ -7,7 +7,9 @@ import { ArrowLeft, Check, Download, ExternalLink, FileText, Loader2 } from "luc
 import { toast } from "sonner";
 import OutreachPanel from "@/app/companies/OutreachPanel";
 import { ProofMark, type ProofMarkStatus } from "@/components/ProofMark";
+import { MarkAppliedMenu } from "@/components/MarkAppliedMenu";
 import { Button } from "@/components/ui/button";
+import type { ApplicationChannel } from "@/lib/application-channels";
 import type { RequirementMatch, SuggestionResult } from "@/lib/resume-suggestions";
 import type { ResumeVariant } from "@/lib/resume-variants";
 
@@ -85,12 +87,16 @@ export default function PrepareClient({ job }: { job: Job }) {
     }
   };
 
-  const markApplied = async () => {
+  const markApplied = async (applicationChannel: ApplicationChannel) => {
     setBusy("apply");
     try {
       await request(`/api/jobs/${job.monitoredJobId}/status`, {
         method: "PATCH",
-        body: JSON.stringify({ status: "applied", resumeVariantId: variant ? `variant:${variant.id}` : undefined }),
+        body: JSON.stringify({
+          status: "applied",
+          resumeVariantId: variant ? `variant:${variant.id}` : undefined,
+          applicationChannel,
+        }),
       });
       setApplied(true);
       toast.success("Marked applied", { description: variant ? "Recorded with the tailored resume you used." : undefined });
@@ -222,10 +228,17 @@ export default function PrepareClient({ job }: { job: Job }) {
               </a>
             </Button>
           ) : null}
-          <Button size="sm" variant="outline" disabled={applied || busy === "apply"} onClick={() => void markApplied()}>
-            {busy === "apply" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-            {applied ? "Applied" : "Mark applied"}
-          </Button>
+          {applied ? (
+            <Button size="sm" variant="outline" disabled>
+              <Check className="h-4 w-4" /> Applied
+            </Button>
+          ) : (
+            <MarkAppliedMenu
+              disabled={busy === "apply"}
+              icon={busy === "apply" ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+              onApply={(channel) => void markApplied(channel)}
+            />
+          )}
         </div>
         {applied ? (
           <p className="mt-3 text-sm text-muted-foreground">

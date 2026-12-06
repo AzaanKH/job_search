@@ -60,6 +60,7 @@ import TodayStrip from "./TodayStrip";
 import type { TodaySummary } from "@/lib/today-summary";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
 import type { RoleKind, RoleKindCounts } from "@/lib/role-kind";
+import type { EmployerSize, EmployerSizeCounts } from "@/lib/employer-size";
 import { DEFAULT_MATCH_AGE_DAYS } from "@/lib/posting-dates";
 
 const emptyCompanyForm = {
@@ -78,6 +79,7 @@ type CompaniesClientProps = {
   initialRecommendations: RecommendationSummary[];
   initialAreaCounts: LocationAreaCounts;
   initialRoleCounts: RoleKindCounts;
+  initialSizeCounts: EmployerSizeCounts;
   initialToday: TodaySummary;
 };
 
@@ -85,14 +87,15 @@ type RecommendationsResponse = {
   recommendations: RecommendationSummary[];
   areaCounts: LocationAreaCounts;
   roleCounts: RoleKindCounts;
+  sizeCounts: EmployerSizeCounts;
 };
 
 // Everywhere shows the best-fitting slice; an area or role type shows all of its roles.
-type MatchFilter = { area: LocationArea; roleKind: RoleKind; maxAgeDays: number | undefined };
+type MatchFilter = { area: LocationArea; roleKind: RoleKind; employerSize: EmployerSize; maxAgeDays: number | undefined };
 
-function recommendationsUrl({ area, roleKind, maxAgeDays }: MatchFilter) {
-  const limit = area === "all" && roleKind === "all" ? 50 : 250;
-  return `/api/recommendations?status=active&limit=${limit}&area=${area}&roleKind=${roleKind}&maxAgeDays=${maxAgeDays ?? "any"}`;
+function recommendationsUrl({ area, roleKind, employerSize, maxAgeDays }: MatchFilter) {
+  const limit = area === "all" && roleKind === "all" && employerSize === "all" ? 50 : 250;
+  return `/api/recommendations?status=active&limit=${limit}&area=${area}&roleKind=${roleKind}&size=${employerSize}&maxAgeDays=${maxAgeDays ?? "any"}`;
 }
 
 export default function CompaniesClient({
@@ -101,6 +104,7 @@ export default function CompaniesClient({
   initialRecommendations,
   initialAreaCounts,
   initialRoleCounts,
+  initialSizeCounts,
   initialToday,
 }: CompaniesClientProps) {
   const [companies, setCompanies] =
@@ -113,10 +117,16 @@ export default function CompaniesClient({
   >(initialRecommendations);
   const [areaCounts, setAreaCounts] = useState(initialAreaCounts);
   const [roleCounts, setRoleCounts] = useState(initialRoleCounts);
+  const [sizeCounts, setSizeCounts] = useState(initialSizeCounts);
   const [today, setToday] = useState(initialToday);
   // Shared by Today and Matches. The ref holds the latest choice so a slow
   // response for an earlier area is dropped instead of shown.
-  const [filter, setFilter] = useState<MatchFilter>({ area: "all", roleKind: "all", maxAgeDays: DEFAULT_MATCH_AGE_DAYS });
+  const [filter, setFilter] = useState<MatchFilter>({
+    area: "all",
+    roleKind: "all",
+    employerSize: "all",
+    maxAgeDays: DEFAULT_MATCH_AGE_DAYS,
+  });
   const filterRef = useRef(filter);
   const area = filter.area;
   const [isSeeding, setIsSeeding] = useState(false);
@@ -188,6 +198,7 @@ export default function CompaniesClient({
         setRecommendations(recommendationsResult.recommendations);
         setAreaCounts(recommendationsResult.areaCounts);
         setRoleCounts(recommendationsResult.roleCounts);
+        setSizeCounts(recommendationsResult.sizeCounts);
       }
     } catch (error) {
       toast.error(
@@ -207,6 +218,7 @@ export default function CompaniesClient({
       setRecommendations(result.recommendations);
       setAreaCounts(result.areaCounts);
       setRoleCounts(result.roleCounts);
+      setSizeCounts(result.sizeCounts);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to load matches");
     }
@@ -744,6 +756,9 @@ export default function CompaniesClient({
             roleKind={filter.roleKind}
             roleCounts={roleCounts}
             onRoleKindChange={(next) => void handleFilterChange({ roleKind: next })}
+            employerSize={filter.employerSize}
+            sizeCounts={sizeCounts}
+            onEmployerSizeChange={(next) => void handleFilterChange({ employerSize: next })}
             maxAgeDays={filter.maxAgeDays}
             onMaxAgeChange={(next) => void handleFilterChange({ maxAgeDays: next })}
           />

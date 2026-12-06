@@ -132,6 +132,30 @@ type UsaJobsItem = {
   };
 };
 
+// Adzuna's free keys allow on the order of 1,000 calls a month, and the
+// scheduled sync runs hourly: search it once a day. Naming the source
+// (`--sources=adzuna`) runs it regardless.
+const ADZUNA_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const ADZUNA_LAST_RUN_KEY = "discovery:adzuna:last_run_at";
+// Adzuna's default radius is 5 km; one Seattle search should cover the Eastside and Tacoma.
+const ADZUNA_DISTANCE_KM = "50";
+
+function adzunaIsDue(now: number) {
+  const row = getDb().prepare("SELECT value FROM app_metadata WHERE key = ?").get(ADZUNA_LAST_RUN_KEY) as
+    | { value: string }
+    | undefined;
+  return !row || now - Number(row.value) >= ADZUNA_INTERVAL_MS;
+}
+
+function recordAdzunaRun(now: number) {
+  getDb()
+    .prepare(
+      `INSERT INTO app_metadata (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .run(ADZUNA_LAST_RUN_KEY, String(now), now);
+}
+
 export async function syncDiscoverySources(options: { sources?: DiscoverySource[] } = {}) {
   const selected = new Set<DiscoverySource>(options.sources?.length ? options.sources : DISCOVERY_SOURCES);
   if (listSearchProfiles().length === 0) seedDefaultSearchProfiles();
@@ -140,9 +164,17 @@ export async function syncDiscoverySources(options: { sources?: DiscoverySource[
   const errors: string[] = [];
   const feeds: Array<{ feed: string; report?: FeedReport; error?: string }> = [];
 
-  if (selected.has("adzuna") && process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY) {
+  const now = Date.now();
+  const adzunaRequested = options.sources?.includes("adzuna") ?? false;
+  if (
+    selected.has("adzuna") &&
+    process.env.ADZUNA_APP_ID &&
+    process.env.ADZUNA_APP_KEY &&
+    (adzunaRequested || adzunaIsDue(now))
+  ) {
     try {
       results.push(await syncAdzuna(profiles.filter((profile) => profile.sourceTypes.includes("adzuna"))));
+      recordAdzunaRun(now);
     } catch (error) {
       errors.push(`Adzuna: ${errorMessage(error)}`);
     }
@@ -320,6 +352,7 @@ async function syncAdzuna(profiles: SearchProfile[]) {
           max_days_old: String(Math.max(1, Math.ceil(profile.maximumAgeHours / 24))),
           "content-type": "application/json",
         });
+        if (location !== "United States") params.set("distance", ADZUNA_DISTANCE_KM);
         const response = await fetchJson(`https://api.adzuna.com/v1/api/jobs/us/search/1?${params}`);
         const data = response as { results?: AdzunaJob[] };
         for (const raw of data.results ?? []) {
@@ -343,6 +376,8 @@ async function syncUsaJobs(profiles: SearchProfile[]) {
           LocationName: location,
           ResultsPerPage: "100",
         });
+        // Miles; matches the Adzuna radius so one city covers its suburbs.
+        if (location !== "Washington") params.set("Radius", "30");
         const response = await fetchJson(`https://data.usajobs.gov/api/search?${params}`, {
           Host: "data.usajobs.gov",
           "User-Agent": process.env.USAJOBS_USER_AGENT!,
