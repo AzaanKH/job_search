@@ -3,7 +3,13 @@ import {
   parseOptionalNumber,
   parseRecommendationStatus,
 } from "@/lib/api";
-import { getRecommendationAreaCounts, getRecommendationRoleCounts, getRecommendations } from "@/lib/job-store";
+import { parseEmployerSize } from "@/lib/employer-size";
+import {
+  getRecommendationAreaCounts,
+  getRecommendationRoleCounts,
+  getRecommendationSizeCounts,
+  getRecommendations,
+} from "@/lib/job-store";
 import { parseLocationArea } from "@/lib/location-area";
 import { parseMatchAge } from "@/lib/posting-dates";
 import { parseRoleKind } from "@/lib/role-kind";
@@ -17,18 +23,21 @@ export async function GET(request: Request) {
     const maxAgeDays = parseMatchAge(url.searchParams.get("maxAgeDays"));
     const area = parseLocationArea(url.searchParams.get("area"));
     const roleKind = parseRoleKind(url.searchParams.get("roleKind"));
+    const employerSize = parseEmployerSize(url.searchParams.get("size"));
     const recommendations = getRecommendations({
       maxAgeDays,
       status: parseRecommendationStatus(url.searchParams.get("status")),
       limit: parseOptionalNumber(url.searchParams.get("limit")),
       area,
       roleKind,
+      employerSize,
     });
 
     return Response.json({
       recommendations,
-      areaCounts: getRecommendationAreaCounts({ maxAgeDays, roleKind }),
-      roleCounts: getRecommendationRoleCounts({ maxAgeDays, area }),
+      areaCounts: getRecommendationAreaCounts({ maxAgeDays, roleKind, employerSize }),
+      roleCounts: getRecommendationRoleCounts({ maxAgeDays, area, employerSize }),
+      sizeCounts: getRecommendationSizeCounts({ maxAgeDays, area, roleKind }),
     });
   } catch (error) {
     return jsonError(error, 400);

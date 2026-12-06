@@ -3,6 +3,7 @@ import {
   getMorningReportRoles,
   getRecommendationAreaCounts,
   getRecommendationRoleCounts,
+  getRecommendationSizeCounts,
   getRecommendations,
   listCompanies,
 } from "@/lib/job-store";
@@ -24,6 +25,7 @@ export default function CompaniesPage() {
       })}
       initialAreaCounts={getRecommendationAreaCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
       initialRoleCounts={getRecommendationRoleCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
+      initialSizeCounts={getRecommendationSizeCounts({ maxAgeDays: DEFAULT_MATCH_AGE_DAYS })}
       initialToday={getTodaySummary()}
     />
   );

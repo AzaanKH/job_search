@@ -1,5 +1,6 @@
 import { jsonError, parseId, parseJobStatus, readJson } from "@/lib/api";
 import { setJobStatus } from "@/lib/job-store";
+import { parseApplicationChannel } from "@/lib/application-channels";
 import { parseDismissReason } from "@/lib/dismiss-reasons";
 
 export const runtime = "nodejs";
@@ -14,7 +15,7 @@ export async function PATCH(
     const body = await readJson(request);
     setJobStatus(parseId(id), parseJobStatus(body.status), {
       resumeVariantId: typeof body.resumeVariantId === "string" ? body.resumeVariantId : undefined,
-      applicationChannel: typeof body.applicationChannel === "string" ? body.applicationChannel : undefined,
+      applicationChannel: parseApplicationChannel(body.applicationChannel),
       dismissReason: parseDismissReason(body.reason),
     });
     return Response.json({ ok: true });

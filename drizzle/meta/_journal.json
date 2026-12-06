@@ -99,6 +99,13 @@
       "when": 1796405785862,
       "tag": "0013_mail_application_suggestions",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796538932201,
+      "tag": "0014_hn_post_details",
+      "breakpoints": true
     }
   ]
 }

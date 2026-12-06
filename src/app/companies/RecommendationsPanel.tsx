@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { CheckCircle2, ChevronDown, ClipboardList, ExternalLink, Eraser, X } from "lucide-react";
 import { toast } from "sonner";
+import type { ApplicationChannel } from "@/lib/application-channels";
 import type { RecommendationSummary } from "@/lib/types";
+import { MarkAppliedMenu } from "@/components/MarkAppliedMenu";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
 import { ROLE_KINDS, ROLE_KIND_LABELS, type RoleKind, type RoleKindCounts } from "@/lib/role-kind";
+import { EMPLOYER_SIZES, EMPLOYER_SIZE_LABELS, type EmployerSize, type EmployerSizeCounts } from "@/lib/employer-size";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { DISMISS_REASONS, DISMISS_REASON_LABELS, type DismissReason } from "@/lib/dismiss-reasons";
 import { MATCH_AGE_OPTIONS } from "@/lib/posting-dates";
@@ -31,6 +34,9 @@ type Props = {
   roleKind: RoleKind;
   roleCounts: RoleKindCounts;
   onRoleKindChange: (roleKind: RoleKind) => void;
+  employerSize: EmployerSize;
+  sizeCounts: EmployerSizeCounts;
+  onEmployerSizeChange: (employerSize: EmployerSize) => void;
   /** Oldest posting shown, in days; undefined shows every age. */
   maxAgeDays: number | undefined;
   onMaxAgeChange: (maxAgeDays: number | undefined) => void;
@@ -51,6 +57,9 @@ export default function RecommendationsPanel({
   roleKind,
   roleCounts,
   onRoleKindChange,
+  employerSize,
+  sizeCounts,
+  onEmployerSizeChange,
   maxAgeDays,
   onMaxAgeChange,
 }: Props) {
@@ -88,12 +97,15 @@ export default function RecommendationsPanel({
   const total = Math.max(0, areaCounts[area] - handledHere);
   const shown = roles.filter((role) => !exitingIds.has(role.id)).length;
 
-  const setStatus = (role: MatchRole, status: "applied" | "dismissed", reason?: DismissReason) =>
+  const setStatus = (role: MatchRole, status: "applied" | "dismissed", reason?: DismissReason, channel?: ApplicationChannel) =>
     run(role.id, {
       message: status === "applied" ? "Marked applied" : reason ? `Dismissed: ${DISMISS_REASON_LABELS[reason].toLowerCase()}` : "Dismissed",
       description: `${role.title}, ${role.employer}`,
-      commit: () => patchStatus(role.recommendation.monitoredJobId, status, reason),
+      commit: () => patchStatus(role.recommendation.monitoredJobId, status, reason, channel),
     });
+
+  // The A shortcut opens the selected role's "How did you apply?" menu.
+  const [applyMenuOpen, setApplyMenuOpen] = useState(false);
 
   const markOpened = (role: MatchRole) => setOpenedIds((current) => new Set(current).add(role.id));
 
@@ -136,7 +148,7 @@ export default function RecommendationsPanel({
         markOpened(role);
       },
     },
-    { key: "a", label: "applied", run: () => setStatus(role, "applied") },
+    { key: "a", label: "applied", run: () => setApplyMenuOpen(true) },
     ...(role.recommendation.canonicalJobId
       ? [{ key: "p", label: "prepare", run: () => window.location.assign(`/prepare/${role.recommendation.canonicalJobId}`) }]
       : []),
@@ -157,13 +169,23 @@ export default function RecommendationsPanel({
           have dismissed before.
         </p>
         {/* A grid, not flex-wrap: the layout must not depend on how long the count is. */}
-        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center lg:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
+        <div className="mt-3 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center lg:grid-cols-[auto_auto_auto_auto_minmax(0,1fr)]">
           <LocationAreaFilter value={area} counts={areaCounts} onChange={onAreaChange} />
           <SegmentedControl
             label="Role type"
             value={roleKind}
             segments={ROLE_KINDS.map((kind) => ({ value: kind, label: ROLE_KIND_LABELS[kind], count: roleCounts[kind] }))}
             onChange={onRoleKindChange}
+          />
+          <SegmentedControl
+            label="Company size"
+            value={employerSize}
+            segments={EMPLOYER_SIZES.map((size) => ({
+              value: size,
+              label: EMPLOYER_SIZE_LABELS[size],
+              count: sizeCounts[size],
+            }))}
+            onChange={onEmployerSizeChange}
           />
           <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
             Posted
@@ -231,16 +253,15 @@ export default function RecommendationsPanel({
           renderActions={(role) => {
             const opened = openedIds.has(role.id);
             const markApplied = (
-              <Button
+              <MarkAppliedMenu
                 key="apply"
-                size="sm"
                 variant={opened ? "default" : "outline"}
                 disabled={role.recommendation.status === "applied"}
-                onClick={() => setStatus(role, "applied")}
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                Mark applied
-              </Button>
+                icon={<CheckCircle2 className="h-4 w-4" />}
+                open={applyMenuOpen}
+                onOpenChange={setApplyMenuOpen}
+                onApply={(channel) => setStatus(role, "applied", undefined, channel)}
+              />
             );
             const openPosting = (
               <Button key="open" asChild size="sm" variant={opened ? "outline" : "default"}>
@@ -305,11 +326,16 @@ export default function RecommendationsPanel({
   );
 }
 
-async function patchStatus(monitoredJobId: number, status: "applied" | "dismissed", reason?: DismissReason) {
+async function patchStatus(
+  monitoredJobId: number,
+  status: "applied" | "dismissed",
+  reason?: DismissReason,
+  applicationChannel?: ApplicationChannel
+) {
   const response = await fetch(`/api/jobs/${monitoredJobId}/status`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status, reason }),
+    body: JSON.stringify({ status, reason, applicationChannel }),
     // Lets the request finish if the page closes during the undo window.
     keepalive: true,
   });

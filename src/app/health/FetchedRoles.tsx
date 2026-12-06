@@ -3,8 +3,10 @@
 import { useState } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import type { ApplicationChannel } from "@/lib/application-channels";
 import type { MonitoredJobSummary } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
+import { MarkAppliedMenu } from "@/components/MarkAppliedMenu";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
@@ -34,10 +36,10 @@ export function FetchedRoles({ initial }: { initial: JobsPage }) {
     }
   };
 
-  const setStatus = async (job: MonitoredJobSummary, status: "applied" | "dismissed") => {
+  const setStatus = async (job: MonitoredJobSummary, status: "applied" | "dismissed", applicationChannel?: ApplicationChannel) => {
     setBusyId(job._id);
     try {
-      await request(`/api/jobs/${job._id}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await request(`/api/jobs/${job._id}/status`, { method: "PATCH", body: JSON.stringify({ status, applicationChannel }) });
       setJobs((current) => current.map((entry) => (entry._id === job._id ? { ...entry, status } : entry)));
       toast.success(status === "applied" ? "Marked applied" : "Dismissed");
     } catch (error) {
@@ -85,14 +87,10 @@ export function FetchedRoles({ initial }: { initial: JobsPage }) {
               </TableCell>
               <TableCell className="text-right">
                 <div className="flex justify-end gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
+                  <MarkAppliedMenu
                     disabled={busyId === job._id || job.status === "applied"}
-                    onClick={() => void setStatus(job, "applied")}
-                  >
-                    Mark applied
-                  </Button>
+                    onApply={(channel) => void setStatus(job, "applied", channel)}
+                  />
                   <Button
                     variant="ghost"
                     size="sm"

@@ -14,6 +14,7 @@
 // submitted application as the denominator, so open applications can still
 // raise them.
 
+import { applicationChannelLabel } from "@/lib/application-channels";
 import type Database from "better-sqlite3";
 import { getDb } from "@/lib/db";
 import { listApplications, type ApplicationRecord } from "@/lib/applications";
@@ -210,6 +211,7 @@ function labelFor(key: string, dimension: FunnelDimension, variantNames?: Map<st
   if (key === UNRECORDED) return "Not recorded";
   if (dimension === "variant") return variantNames?.get(key) ?? key;
   if (dimension === "outreach") return key === "contacted" ? "Reached out to a contact" : "No outreach";
+  if (dimension === "channel") return applicationChannelLabel(key);
   return key.replace(/_/g, " ");
 }
 

@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, FileText, Inbox, Send, SlidersHorizontal, Telescope, UserRound } from "lucide-react";
+import { Activity, Crosshair, FileText, Inbox, Newspaper, Send, SlidersHorizontal, Telescope, UserRound } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { cn } from "@/lib/utils";
 
 const LINKS = [
   { href: "/companies", label: "Matches", icon: Inbox },
   { href: "/leads", label: "Leads", icon: Telescope },
+  { href: "/hn", label: "Hacker News", icon: Newspaper },
+  { href: "/targets", label: "Targets", icon: Crosshair },
   { href: "/search-profiles", label: "Search profiles", icon: SlidersHorizontal },
   { href: "/resume", label: "Resume", icon: FileText },
   { href: "/profile", label: "Profile", icon: UserRound },

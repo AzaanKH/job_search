@@ -33,6 +33,7 @@ import {
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { countLocationAreas, inLocationArea, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
 import { countRoleKinds, inRoleKind, type RoleKind, type RoleKindCounts } from "@/lib/role-kind";
+import { inEmployerSize, largeEmployerKeys, type EmployerSize, type EmployerSizeCounts } from "@/lib/employer-size";
 import { postedWithin } from "@/lib/posting-dates";
 import type {
   AtsType,
@@ -245,7 +246,13 @@ export const MAX_FAILURE_BACKOFF_MS = 3 * 86_400_000;
  * the last attempt, up to MAX_FAILURE_BACKOFF_MS; one success resets it.
  */
 export function getNextDueAt(company: MonitoredCompany, streak?: FailureStreak) {
-  const interval = (company.priority <= 1 ? 2 : company.priority === 2 ? 6 : 12) * 60 * 60 * 1000;
+  // Workday boards share one rate limit (see workday-lane), and their
+  // postings change slowly: read them a few times a day, not every two hours.
+  const hours =
+    company.atsType === "workday"
+      ? company.priority <= 1 ? 6 : company.priority === 2 ? 12 : 24
+      : company.priority <= 1 ? 2 : company.priority === 2 ? 6 : 12;
+  const interval = hours * 60 * 60 * 1000;
   const scheduled = (company.lastCheckedAt ?? 0) + interval;
   if (!streak?.failures) return scheduled;
   const backoff = Math.min(interval * 2 ** Math.min(streak.failures - 1, 10), MAX_FAILURE_BACKOFF_MS);
@@ -679,6 +686,10 @@ export function getRecommendations(options: {
   roleKind?: RoleKind;
   /** Hide postings older than this many days (see postedWithin). */
   maxAgeDays?: number;
+  /** Active matches only: keep these employers (normalized keys). */
+  employerKeys?: ReadonlySet<string>;
+  /** "smaller" hides the largest employers (see employer-size). */
+  employerSize?: EmployerSize;
   now?: number;
 }) {
   const limit = boundedLimit(options.limit, 250);
@@ -686,9 +697,14 @@ export function getRecommendations(options: {
   // every row and apply the limit afterwards.
   const area = options.area ?? "all";
   const roleKind = options.roleKind ?? "all";
+  const employerSize = options.employerSize ?? "all";
   const database = getDb();
-  if (options.status === "active") return rankedActiveRecommendations(database, { ...options, area, roleKind, limit });
-  const queryLimit = area === "all" && roleKind === "all" && options.maxAgeDays === undefined ? limit : -1;
+  if (options.status === "active") {
+    return rankedActiveRecommendations(database, { ...options, area, roleKind, employerSize, limit });
+  }
+  const queryLimit =
+    area === "all" && roleKind === "all" && employerSize === "all" && options.maxAgeDays === undefined ? limit : -1;
+  const largeKeys = employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
   let rows: RecommendationRow[];
 
   if (options.status) {
@@ -717,6 +733,7 @@ export function getRecommendations(options: {
         (row) =>
           (area === "all" || inLocationArea(recommendationLocations(row), area)) &&
           inRoleKind(row.role_type, roleKind) &&
+          inEmployerSize(row.canonical_employer_key, employerSize, largeKeys) &&
           postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, options.now)
       )
       .slice(0, limit);
@@ -730,9 +747,18 @@ export function getRecommendations(options: {
  */
 function rankedActiveRecommendations(
   database: Database.Database,
-  options: { limit: number; area: LocationArea; roleKind: RoleKind; maxAgeDays?: number; now?: number }
+  options: {
+    limit: number;
+    area: LocationArea;
+    roleKind: RoleKind;
+    employerSize: EmployerSize;
+    maxAgeDays?: number;
+    employerKeys?: ReadonlySet<string>;
+    now?: number;
+  }
 ): RecommendationSummary[] {
   const now = options.now ?? Date.now();
+  const largeKeys = options.employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
   const rows = database
     .prepare(`${RECOMMENDATION_SELECT} WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`)
     .all(RECOMMENDATION_SCORE_THRESHOLD) as RecommendationRow[];
@@ -747,6 +773,8 @@ function rankedActiveRecommendations(
   return rows
     .filter(
       (row) =>
+        (!options.employerKeys || options.employerKeys.has(row.canonical_employer_key ?? "")) &&
+        inEmployerSize(row.canonical_employer_key, options.employerSize, largeKeys) &&
         (options.area === "all" || inLocationArea(recommendationLocations(row), options.area)) &&
         inRoleKind(row.role_type, options.roleKind) &&
         postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, now)
@@ -854,10 +882,15 @@ export function restoreDismissed(monitoredJobIds: number[]) {
   return run();
 }
 
-function countableActiveRecommendations(maxAgeDays: number | undefined, now: number | undefined) {
-  const rows = getDb()
+type CountFilter = { maxAgeDays?: number; employerSize?: EmployerSize; now?: number };
+
+function countableActiveRecommendations({ maxAgeDays, employerSize = "all", now }: CountFilter) {
+  const database = getDb();
+  const largeKeys = employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
+  const rows = database
     .prepare(
       `SELECT r.location, c.locations_json AS canonical_locations_json, j.first_seen_at,
+              c.employer_key AS canonical_employer_key,
               COALESCE(c.role_type, j.role_type) AS role_type,
               COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
        FROM job_recommendations r
@@ -866,17 +899,24 @@ function countableActiveRecommendations(maxAgeDays: number | undefined, now: num
        WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`
     )
     .all(RECOMMENDATION_SCORE_THRESHOLD) as Array<
-    Pick<RecommendationRow, "location" | "canonical_locations_json" | "posted_at" | "first_seen_at" | "role_type">
+    Pick<
+      RecommendationRow,
+      "location" | "canonical_locations_json" | "posted_at" | "first_seen_at" | "role_type" | "canonical_employer_key"
+    >
   >;
-  return rows.filter((row) => postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, maxAgeDays, now));
+  return rows.filter(
+    (row) =>
+      inEmployerSize(row.canonical_employer_key, employerSize, largeKeys) &&
+      postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, maxAgeDays, now)
+  );
 }
 
 /** How many active recommendations fall in each home area, within one role type. */
 export function getRecommendationAreaCounts(
-  options: { maxAgeDays?: number; roleKind?: RoleKind; now?: number } = {}
+  options: CountFilter & { roleKind?: RoleKind } = {}
 ): LocationAreaCounts {
   return countLocationAreas(
-    countableActiveRecommendations(options.maxAgeDays, options.now)
+    countableActiveRecommendations(options)
       .filter((row) => inRoleKind(row.role_type, options.roleKind ?? "all"))
       .map(recommendationLocations)
   );
@@ -884,14 +924,31 @@ export function getRecommendationAreaCounts(
 
 /** How many active recommendations are internships or full-time, within one area. */
 export function getRecommendationRoleCounts(
-  options: { maxAgeDays?: number; area?: LocationArea; now?: number } = {}
+  options: CountFilter & { area?: LocationArea } = {}
 ): RoleKindCounts {
   const area = options.area ?? "all";
   return countRoleKinds(
-    countableActiveRecommendations(options.maxAgeDays, options.now)
+    countableActiveRecommendations(options)
       .filter((row) => area === "all" || inLocationArea(recommendationLocations(row), area))
       .map((row) => row.role_type)
   );
+}
+
+/** How many active recommendations are at any employer, and at smaller ones, within one area and role type. */
+export function getRecommendationSizeCounts(
+  options: { maxAgeDays?: number; area?: LocationArea; roleKind?: RoleKind; now?: number } = {}
+): EmployerSizeCounts {
+  const area = options.area ?? "all";
+  const rows = countableActiveRecommendations({ maxAgeDays: options.maxAgeDays, now: options.now }).filter(
+    (row) =>
+      (area === "all" || inLocationArea(recommendationLocations(row), area)) &&
+      inRoleKind(row.role_type, options.roleKind ?? "all")
+  );
+  const largeKeys = largeEmployerKeys(getDb());
+  return {
+    all: rows.length,
+    smaller: rows.filter((row) => inEmployerSize(row.canonical_employer_key, "smaller", largeKeys)).length,
+  };
 }
 
 function recommendationLocations(row: Pick<RecommendationRow, "location" | "canonical_locations_json">) {
@@ -1098,7 +1155,9 @@ export function rescoreStoredJobs(limit?: number) {
   const database = getDb();
   const rows = database
     .prepare(
+      // Email stand-ins record an application, not a posting to rank.
       `SELECT * FROM monitored_jobs
+       WHERE discovery_source IS NOT 'email'
        ORDER BY last_seen_at DESC, id DESC
        LIMIT ?`
     )

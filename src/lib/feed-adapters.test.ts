@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mergeJobbieResults, parseJobbieListings, parseSimplifyListings } from "./feed-adapters";
-import { atsApiUrl, checkListing, classifyListingResponse } from "./listing-verification";
+import { atsApiUrl, checkListing, classifyListingResponse, workdayPostingApiUrl } from "./listing-verification";
 
 const listing = {
   id: "b297094e-13b5-4f42-8a60-104b94d60d27",
@@ -179,5 +179,22 @@ describe("Greenhouse redirects", () => {
       fakeFetch("https://job-boards.greenhouse.io/acme/jobs/123", {})
     );
     expect(check.result).toBe("inconclusive");
+  });
+});
+
+describe("Workday posting API", () => {
+  it.each([
+    [
+      "https://harborlabs.wd5.myworkdayjobs.com/en-US/External/job/Seattle-WA/Software-Engineer_R123",
+      "https://harborlabs.wd5.myworkdayjobs.com/wday/cxs/harborlabs/External/job/Seattle-WA/Software-Engineer_R123",
+    ],
+    [
+      "https://harborlabs.wd1.myworkdayjobs.com/Careers/job/Remote/Developer_R9?source=x",
+      "https://harborlabs.wd1.myworkdayjobs.com/wday/cxs/harborlabs/Careers/job/Remote/Developer_R9",
+    ],
+    ["https://harborlabs.wd5.myworkdayjobs.com/External", null],
+    ["https://boards.greenhouse.io/harbor/jobs/1", null],
+  ])("%s → %s", (url, api) => {
+    expect(workdayPostingApiUrl(url)).toBe(api);
   });
 });

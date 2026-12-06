@@ -6,6 +6,7 @@
 // ones (timeouts, 5xx, unknown pages) are recorded but never close anything.
 
 import { getDb } from "@/lib/db";
+import { isWorkdayUrl, WorkdayCoolingDown, workdayCooldownUntil, workdayFetch } from "@/lib/workday-lane";
 import { extractJsonLdJobPostings, htmlToText } from "@/lib/job-board-sync";
 import {
   applyEnrichedDescription,
@@ -18,6 +19,8 @@ export type ListingCheck = {
   evidence: string;
   httpStatus?: number;
   description?: string;
+  /** Not checked: Workday is cooling down. Nothing about the posting should be recorded. */
+  deferred?: true;
 };
 
 const CLOSED_TEXT = [
@@ -109,6 +112,10 @@ export function classifyListingResponse(input: {
 }
 
 export async function checkListing(url: string, fetchImpl: typeof fetch = fetch): Promise<ListingCheck> {
+  // Workday pages render in the browser and sit behind a shared rate limit:
+  // read the posting from its JSON API, in the Workday lane.
+  const workdayApi = isWorkdayUrl(url) ? workdayPostingApiUrl(url) : null;
+  if (workdayApi) return checkWorkdayListing(url, workdayApi);
   try {
     const response = await fetchImpl(url, {
       redirect: "follow",
@@ -137,6 +144,49 @@ export async function checkListing(url: string, fetchImpl: typeof fetch = fetch)
       evidence: `Request failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+/** Workday's JSON endpoint for a posting page (`.../en-US/External/job/Seattle-WA/Title_R1`), or null. */
+export function workdayPostingApiUrl(rawUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const tenant = url.hostname.match(/^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i)?.[1];
+  const segments = url.pathname.split("/").filter(Boolean);
+  const jobIndex = segments.indexOf("job");
+  if (!tenant || jobIndex < 1) return null;
+  const site = segments[jobIndex - 1];
+  if (/^[a-z]{2}-[a-z]{2}$/i.test(site)) return null;
+  return `${url.origin}/wday/cxs/${tenant}/${site}/${segments.slice(jobIndex).join("/")}`;
+}
+
+async function checkWorkdayListing(url: string, apiUrl: string): Promise<ListingCheck> {
+  const cooling = workdayCooldownUntil();
+  if (cooling) return { result: "inconclusive", evidence: new WorkdayCoolingDown(cooling).message, deferred: true };
+  try {
+    const response = await workdayFetch(apiUrl);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return classifyListingResponse({ status: response.status, body: "", requestedUrl: url, finalUrl: url });
+    }
+    const data = (await response.json()) as { jobPostingInfo?: { title?: string; jobDescription?: string } };
+    const posting = data.jobPostingInfo;
+    if (!posting?.title) {
+      return { result: "inconclusive", httpStatus: response.status, evidence: "Workday API returned no posting" };
+    }
+    const description = posting.jobDescription ? htmlToText(posting.jobDescription) : undefined;
+    return { result: "open", httpStatus: response.status, evidence: "Workday API returned the posting", description };
+  } catch (error) {
+    if (error instanceof WorkdayCoolingDown) return { result: "inconclusive", evidence: error.message, deferred: true };
+    return { result: "inconclusive", evidence: `Request failed: ${errorText(error)}` };
+  }
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function fetchAtsDescriptionFromAny(urls: string[], fetchImpl: typeof fetch) {
@@ -192,11 +242,21 @@ async function fetchAtsDescription(apiUrl: string, fetchImpl: typeof fetch) {
  * Processes due enrichment rows. Each fetch also verifies the listing, so a
  * closed posting found during enrichment is closed with evidence.
  */
+/** Lets SQL pick rows with the same hostname test the Workday lane uses. */
+function registerIsWorkdayUrl(database: ReturnType<typeof getDb>) {
+  database.function("is_workday_url", { deterministic: true }, (url: unknown) =>
+    typeof url === "string" && isWorkdayUrl(url) ? 1 : 0
+  );
+}
+
 export async function runDescriptionEnrichment(
   options: { limit?: number; fetchImpl?: typeof fetch } = {}
 ) {
   const database = getDb();
   const now = Date.now();
+  // During a Workday cooldown its postings would only be deferred: leave their slots to other sites.
+  const skipWorkday = workdayCooldownUntil(now) ? 1 : 0;
+  registerIsWorkdayUrl(database);
   const rows = database
     .prepare(
       `SELECT q.id, q.monitored_job_id, q.url, q.attempts
@@ -205,11 +265,12 @@ export async function runDescriptionEnrichment(
        LEFT JOIN canonical_jobs c ON c.id = j.canonical_job_id
        WHERE q.status = 'pending' AND q.next_attempt_at <= ? AND j.closed_at IS NULL
          AND j.excluded_reason IS NULL
+         AND (? = 0 OR is_workday_url(q.url) = 0)
        ORDER BY CASE c.eligibility_status WHEN 'ineligible' THEN 1 ELSE 0 END,
                 j.score DESC, q.id
        LIMIT ?`
     )
-    .all(now, Math.max(1, Math.min(200, options.limit ?? 40))) as Array<{
+    .all(now, skipWorkday, Math.max(1, Math.min(200, options.limit ?? 40))) as Array<{
       id: number;
       monitored_job_id: number;
       url: string;
@@ -225,6 +286,11 @@ export async function runDescriptionEnrichment(
   for (const row of rows) {
     summary.processed += 1;
     const check = await checkListing(row.url, options.fetchImpl);
+    // A Workday cooldown sent no request: keep the row's attempts and schedule.
+    if (check.deferred) {
+      summary.inconclusive += 1;
+      continue;
+    }
     const at = Date.now();
     if (check.result === "closed") {
       closeSourceJobFromVerification(row.monitored_job_id, { evidence: check.evidence, httpStatus: check.httpStatus }, at);
@@ -268,6 +334,8 @@ export async function verifyPriorityListings(
   const database = getDb();
   const cutoff = Date.now() - (options.maxAgeHours ?? 24) * 3_600_000;
   const limit = Math.max(1, Math.min(200, options.limit ?? 25));
+  const skipWorkday = workdayCooldownUntil() ? 1 : 0;
+  registerIsWorkdayUrl(database);
   const rows = options.canonicalJobIds?.length
     ? (database
         .prepare(
@@ -285,16 +353,17 @@ export async function verifyPriorityListings(
              AND (EXISTS (SELECT 1 FROM job_recommendations r WHERE r.canonical_job_id = c.id AND r.status = 'active')
                   OR EXISTS (SELECT 1 FROM daily_queue_items q WHERE q.canonical_job_id = c.id AND q.state = 'queued'))
              AND COALESCE(c.verified_at, 0) < ?
+             AND (? = 0 OR is_workday_url(j.url) = 0)
            ORDER BY c.score DESC LIMIT ?`
         )
-        .all(cutoff, limit) as Array<{ id: number; url: string }>);
+        .all(cutoff, skipWorkday, limit) as Array<{ id: number; url: string }>);
 
   const results: Array<{ monitoredJobId: number } & ListingCheck> = [];
   for (const row of rows) {
     const check = await checkListing(row.url, options.fetchImpl);
     if (check.result === "closed") {
       closeSourceJobFromVerification(row.id, { evidence: check.evidence, httpStatus: check.httpStatus });
-    } else {
+    } else if (!check.deferred) {
       recordSourceVerification(row.id, { result: check.result, evidence: check.evidence, httpStatus: check.httpStatus });
     }
     results.push({ monitoredJobId: row.id, ...check, description: undefined });

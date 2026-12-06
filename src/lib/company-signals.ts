@@ -12,6 +12,7 @@
 // adds the company's own job board on Companies, and the board's postings
 // flow into Matches through the usual sync.
 
+import { classifyHnLinks, threadMonth, type HnLink } from "@/lib/hn-hiring";
 import { boardFromJobUrl } from "@/lib/ats-links";
 import { getDb } from "@/lib/db";
 import { htmlToText } from "@/lib/html-text";
@@ -47,6 +48,11 @@ export type SignalInput = {
   website?: string;
   amountRaised?: number;
   industry?: string;
+  /** HN only: the whole post, every link sorted, the thread month, the poster. */
+  body?: string;
+  links?: HnLink[];
+  thread?: string;
+  author?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -60,7 +66,7 @@ const LOCATION_SEGMENT =
   /\b(?:remote|onsite|on-site|in[- ]office|hybrid|worldwide|usa?|united states|canada|europe|emea|uk|london|berlin|nyc|new york|sf|san francisco|bay area|seattle|bellevue|austin|boston|chicago|denver|los angeles|toronto)\b|,\s*[A-Z]{2}\b/i;
 
 /** One "Who is hiring?" post as a signal, or null when it does not follow the "Company | ..." form. */
-export function parseHnPost(comment: HnComment): SignalInput | null {
+export function parseHnPost(comment: HnComment, thread?: string): SignalInput | null {
   if (!comment.text) return null;
   const firstBreak = comment.text.search(/<p>/i);
   const headline = htmlToText(firstBreak < 0 ? comment.text : comment.text.slice(0, firstBreak)).replace(/\s+/g, " ").trim();
@@ -81,6 +87,8 @@ export function parseHnPost(comment: HnComment): SignalInput | null {
     .map((match) => htmlToText(match[1]))
     .filter((link) => /^https?:\/\//i.test(link) && !/ycombinator\.com/i.test(link));
   const body = text.slice(headline.length).trim();
+  // HN separates paragraphs with a bare <p>; keep them as blank lines.
+  const fullText = htmlToText(comment.text.replace(/<p>/gi, "\n\n"));
 
   return {
     source: "hn",
@@ -96,6 +104,13 @@ export function parseHnPost(comment: HnComment): SignalInput | null {
     url: `https://news.ycombinator.com/item?id=${comment.id}`,
     // A hosted job board beats a homepage: tracking can sync it directly.
     website: links.find((link) => boardFromJobUrl(link)) ?? links[0],
+    body: fullText,
+    links: classifyHnLinks(
+      [...comment.text.matchAll(/href="([^"]+)"/gi)].map((match) => htmlToText(match[1])),
+      fullText
+    ),
+    thread,
+    author: comment.author ?? undefined,
   };
 }
 
@@ -117,7 +132,7 @@ async function fetchHnSignals(threads = 2): Promise<{ threads: string[]; signals
   for (const thread of hiring) {
     const item = (await getJson(`${HN_API}/items/${thread.objectID}`, {}, 60_000)) as { children?: HnComment[] };
     for (const comment of item.children ?? []) {
-      const signal = parseHnPost(comment);
+      const signal = parseHnPost(comment, thread.title ? threadMonth(thread.title) : undefined);
       if (signal) signals.push(signal);
     }
   }
@@ -269,13 +284,17 @@ export function storeSignals(signals: SignalInput[], now = Date.now()) {
   );
   const insert = database.prepare(
     `INSERT INTO company_signals (created_at, updated_at, source, external_id, company, company_key, signal_at, headline, detail,
-                                  location, local, remote, entry_level, url, website, amount_raised, industry, status)
+                                  location, local, remote, entry_level, url, website, amount_raised, industry, status,
+                                  body, links_json, thread, author)
      VALUES (@now, @now, @source, @externalId, @company, @companyKey, @signalAt, @headline, @detail,
-             @location, @local, @remote, @entryLevel, @url, @website, @amountRaised, @industry, @status)
+             @location, @local, @remote, @entryLevel, @url, @website, @amountRaised, @industry, @status,
+             @body, @linksJson, @thread, @author)
      ON CONFLICT(source, external_id) DO UPDATE SET
        updated_at = excluded.updated_at, headline = excluded.headline, detail = excluded.detail,
        location = excluded.location, local = excluded.local, remote = excluded.remote,
-       entry_level = excluded.entry_level, website = excluded.website`
+       entry_level = excluded.entry_level, website = excluded.website,
+       body = COALESCE(excluded.body, body), links_json = COALESCE(excluded.links_json, links_json),
+       thread = COALESCE(excluded.thread, thread), author = COALESCE(excluded.author, author)`
   );
   const exists = database.prepare("SELECT 1 FROM company_signals WHERE source = ? AND external_id = ?");
   let added = 0;
@@ -286,9 +305,11 @@ export function storeSignals(signals: SignalInput[], now = Date.now()) {
       if (!exists.get(signal.source, signal.externalId)) added += 1;
       // A decision about a company carries over to its later signals.
       const status = (priorStatus.get(companyKey) as { status: LeadStatus } | undefined)?.status ?? "new";
+      // The links array is stored as JSON below, not bound as a parameter.
+      const { links, ...fields } = signal;
       insert.run({
         now,
-        ...signal,
+        ...fields,
         companyKey,
         detail: signal.detail ?? null,
         location: signal.location ?? null,
@@ -299,6 +320,10 @@ export function storeSignals(signals: SignalInput[], now = Date.now()) {
         amountRaised: signal.amountRaised ?? null,
         industry: signal.industry ?? null,
         status,
+        body: signal.body ?? null,
+        linksJson: links ? JSON.stringify(links) : null,
+        thread: signal.thread ?? null,
+        author: signal.author ?? null,
       });
     }
   })();

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalendarClock, Check, ClipboardList, ExternalLink, HelpCircle, Loader2, RefreshCw, Users, X } from "lucide-react";
 import { toast } from "sonner";
+import { MarkAppliedMenu } from "@/components/MarkAppliedMenu";
 import { Button } from "@/components/ui/button";
 import type { DailyQueue, QueueItem } from "@/lib/daily-queue";
 import OutreachPanel from "./OutreachPanel";
@@ -48,6 +49,9 @@ export default function DailyQueuePanel({
   }, [load]);
 
   // Apply, defer, and dismiss move on at once with Undo; see useUndoableActions.
+  // The A shortcut opens the selected role's "How did you apply?" menu.
+  const [applyMenuOpen, setApplyMenuOpen] = useState(false);
+
   const handle = (item: QueueItem, message: string, body: Record<string, unknown>) =>
     run(item.id, {
       message,
@@ -179,7 +183,7 @@ export default function DailyQueuePanel({
               ? []
               : [
                   { key: "o", label: "open", run: () => void open(item) },
-                  { key: "a", label: "applied", run: () => handle(item, "Marked applied", { action: "apply" }) },
+                  { key: "a", label: "applied", run: () => setApplyMenuOpen(true) },
                   { key: "p", label: "prepare", run: () => window.location.assign(`/prepare/${item.canonicalJobId}`) },
                   {
                     key: "d",
@@ -217,15 +221,14 @@ export default function DailyQueuePanel({
               </Button>
             );
             const markApplied = (
-              <Button
+              <MarkAppliedMenu
                 key="apply"
-                size="sm"
                 variant={opened ? "default" : "outline"}
                 disabled={busy}
-                onClick={() => handle(item, "Marked applied", { action: "apply" })}
-              >
-                <Check className="h-4 w-4" /> Mark applied
-              </Button>
+                open={applyMenuOpen}
+                onOpenChange={setApplyMenuOpen}
+                onApply={(applicationChannel) => handle(item, "Marked applied", { action: "apply", applicationChannel })}
+              />
             );
             return (
               <>
