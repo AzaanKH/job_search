@@ -172,9 +172,10 @@ export async function syncDiscoverySources(options: { sources?: DiscoverySource[
     process.env.ADZUNA_APP_KEY &&
     (adzunaRequested || adzunaIsDue(now))
   ) {
+    // Recorded before the first request, so a failure partway does not repeat the batch next hour.
+    recordAdzunaRun(now);
     try {
       results.push(await syncAdzuna(profiles.filter((profile) => profile.sourceTypes.includes("adzuna"))));
-      recordAdzunaRun(now);
     } catch (error) {
       errors.push(`Adzuna: ${errorMessage(error)}`);
     }

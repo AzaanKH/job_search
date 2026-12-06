@@ -255,6 +255,8 @@ export type SyncAllResultEntry =
       ok: false;
       company: string;
       error: string;
+      /** Skipped while Workday is cooling down: not a failure. */
+      deferred?: true;
     };
 
 export type SyncAllResult = {

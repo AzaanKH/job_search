@@ -382,6 +382,9 @@ export async function syncCompany(
 
   if (!company) throw new Error("Company not found");
   if (!company.active) throw new Error("Company is paused");
+  // No sync run during a Workday cooldown, so the board's failure count stays as it was.
+  const cooling = company.atsType === "workday" ? workdayCooldownUntil() : null;
+  if (cooling) throw new WorkdayCoolingDown(cooling);
 
   return syncOneCompany(company, options);
 }
@@ -446,7 +449,7 @@ function deferWhileWorkdayCools(company: MonitoredCompany) {
   if (company.atsType !== "workday") return null;
   const until = workdayCooldownUntil();
   if (!until) return null;
-  return { ok: false as const, company: company.company, error: new WorkdayCoolingDown(until).message };
+  return { ok: false as const, company: company.company, error: new WorkdayCoolingDown(until).message, deferred: true as const };
 }
 
 async function syncOneCompany(company: MonitoredCompany, options: FetchOptions) {

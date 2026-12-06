@@ -185,6 +185,8 @@ function PostCard({ post, onChanged }: { post: HnPost; onChanged: () => Promise<
   const [busy, setBusy] = useState(false);
   const where = post.whereToApply;
   const hasCareersLink = post.links.some((link) => link.kind === "board" || link.kind === "careers");
+  // Clamp only what can be expanded: long posts, or short ones with several paragraphs.
+  const long = post.body.length > 240 || post.body.split("\n").filter(Boolean).length > 3;
 
   async function act(body: Record<string, unknown>, done: string, description?: string) {
     setBusy(true);
@@ -276,8 +278,8 @@ function PostCard({ post, onChanged }: { post: HnPost; onChanged: () => Promise<
       </div>
 
       <div className="mt-3">
-        <p className={cn("max-w-4xl whitespace-pre-line text-sm text-foreground/85", !open && "line-clamp-3")}>{post.body}</p>
-        {post.body.length > 240 ? (
+        <p className={cn("max-w-4xl whitespace-pre-line text-sm text-foreground/85", long && !open && "line-clamp-3")}>{post.body}</p>
+        {long ? (
           <button
             type="button"
             onClick={() => setOpen((value) => !value)}

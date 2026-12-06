@@ -146,8 +146,10 @@ describe("Workday board sync", () => {
     // The first board was challenged and failed; the ones after it were deferred, not run.
     expect(tenants.size).toBe(1);
     expect(runs()).toBe(1);
-    expect(tidewater.slice(1).every((entry) => !entry.ok && /paused until/.test(entry.error))).toBe(true);
-    expect(ids.length).toBe(7);
+    expect(tidewater.slice(1).every((entry) => !entry.ok && entry.deferred && /paused until/.test(entry.error))).toBe(true);
+    // A manual sync during the cooldown is refused without recording a failed run.
+    await expect(sync.syncCompany(ids[6])).rejects.toThrow(/paused until/);
+    expect(runs()).toBe(1);
   });
 
   it("reuses stored descriptions instead of fetching each posting again", async () => {

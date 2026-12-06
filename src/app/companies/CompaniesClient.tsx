@@ -298,11 +298,13 @@ export default function CompaniesClient({
         body: JSON.stringify({}),
       });
       const synced = result.results.filter((entry) => entry.ok).length;
-      const failedEntries = result.results.filter((entry) => !entry.ok);
+      const failedEntries = result.results.flatMap((entry) => (entry.ok || entry.deferred ? [] : [entry]));
+      const deferred = result.results.length - synced - failedEntries.length;
+      const deferredNote = deferred > 0 ? `; ${deferred} Workday boards wait for Workday's pause to end` : "";
 
       if (failedEntries.length > 0) {
         toast.warning(
-          `Synced ${synced} supported boards, ${failedEntries.length} failed`,
+          `Synced ${synced} supported boards, ${failedEntries.length} failed${deferredNote}`,
           {
             description: failedEntries
               .map((entry) => `${entry.company}: ${entry.error}`)
@@ -310,7 +312,7 @@ export default function CompaniesClient({
           }
         );
       } else {
-        toast.success(`Synced ${synced} supported boards`);
+        toast.success(`Synced ${synced} supported boards${deferredNote}`);
         setSyncAllJustCompleted(true);
         scheduleFeedbackReset("sync-all", () => setSyncAllJustCompleted(false));
       }

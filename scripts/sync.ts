@@ -29,7 +29,7 @@ async function main() {
       ? await syncActiveCompanies({ detailFetchLimit: 50 })
       : await syncDueCompanies({ detailFetchLimit: 50, limit: 50 });
     process.stdout.write(`${JSON.stringify({ direct }, null, 2)}\n`);
-    directFailed = direct.results.some((result) => !result.ok);
+    directFailed = direct.results.some((result) => !result.ok && !result.deferred);
   }
 
   if (!skipDiscovery) {
