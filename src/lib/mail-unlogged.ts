@@ -57,12 +57,27 @@ export function findUnloggedApplication(message: MailMessage, applications: Mail
   const kind: UnloggedKind | null =
     classification?.type === "rejection" ? "rejected" : !classification && isApplicationReceipt(message) ? "applied" : null;
   if (!kind) return null;
-  // Already logged: the outcome reader handles it.
+  // The logged employer when the sender or subject names it; otherwise the one the mail names.
   const match = matchApplication(message, applications);
-  if (match && !match.bodyOnly) return null;
-  const employer = receiptEmployer(message);
+  const employer = match && !match.bodyOnly ? match.application.employer : receiptEmployer(message);
   if (!employer) return null;
-  return { kind, employer, title: roleTitle(message, employer) };
+  const title = roleTitle(message, employer);
+  // Mail about a logged application is the outcome reader's. Mail from the
+  // same employer naming a role never logged there ("Product Owner" when only
+  // "Software Engineer" is) is another application, and is offered.
+  const employerKey = squash(normalizeEmployerKey(employer));
+  const logged = applications.filter((application) => squash(normalizeEmployerKey(application.employer)) === employerKey);
+  if (logged.length > 0 && (!title || logged.some((application) => sameRole(application.title, title)))) return null;
+  return { kind, employer, title };
+}
+
+/**
+ * The one routing decision between the two mail readers: a message offered
+ * here is not also offered as an outcome of a logged role, so one email never
+ * asks for two different answers.
+ */
+export function isUnloggedApplicationMail(message: MailMessage, applications: MailApplication[]) {
+  return findUnloggedApplication(message, applications) !== null;
 }
 
 /** The company the receipt is from: the subject first, then the body, then the sender. */
@@ -81,7 +96,7 @@ function cleanEmployer(value: string | undefined) {
   // "Quillfield has been received", "Quillfield and the role", "Quillfield's Graduate Program"
   const name = value
     .split(/\n|\.\s|!|\s+has been\b|\s+(?:and|for)\s+(?:the|for|giving|consider)\b|['’]s\s/)[0]
-    .replace(/^(?:the team at|joining)\s+/i, "")
+    .replace(/^(?:the team at|joining|thank you from)\s+/i, "")
     .replace(/(?:\s+(?:and|of|&))+$/i, "")
     .replace(/[\s.,:;'’🐰-]+$/u, "")
     .trim();
@@ -180,6 +195,12 @@ export function recordUnloggedApplications(
   const applications = loadMailApplications(database);
   const rows = database.prepare("SELECT * FROM mail_application_suggestions").all() as Row[];
   const seen = new Set(rows.flatMap((row) => JSON.parse(row.message_ids_json) as string[]));
+  // A message already accepted as an outcome of a logged role was settled by the user.
+  for (const row of database
+    .prepare("SELECT external_id AS id FROM application_events WHERE source = ? AND external_id IS NOT NULL")
+    .all(MAIL_EVENT_SOURCE) as Array<{ id: string }>) {
+    seen.add(row.id);
+  }
   const insert = database.prepare(
     `INSERT INTO mail_application_suggestions
        (created_at, updated_at, employer, employer_key, title, title_key, applied_at, rejected_at, rejection_message_id,
@@ -191,10 +212,35 @@ export function recordUnloggedApplications(
        rejection_message_id = ?, canonical_job_id = ?, message_ids_json = ?, subject = ?, sender = ?
      WHERE id = ?`
   );
-  const result = { found: 0, updated: 0 };
+  const result = { found: 0, updated: 0, settled: 0 };
   let nextTempId = -1;
+  const settle = database.prepare(
+    "UPDATE mail_application_suggestions SET status = 'logged', application_id = ?, resolved_at = ?, updated_at = ? WHERE id = ?"
+  );
+  // A message already offered, accepted or dismissed as an outcome is left as it is.
+  const offerRejection = database.prepare(
+    `INSERT INTO mail_outcome_suggestions (created_at, application_id, event_type, occurred_at, message_id, sender, subject, reason)
+     VALUES (?, ?, 'rejection', ?, ?, ?, ?, 'Found in email before you logged this role') ON CONFLICT(message_id) DO NOTHING`
+  );
 
   database.transaction(() => {
+    // A role logged by hand since it was suggested is settled here, so its
+    // mail is answered only as that application's outcome from now on.
+    for (const row of rows) {
+      if (row.status !== "pending") continue;
+      const logged = applications.filter((application) => squash(normalizeEmployerKey(application.employer)) === squash(row.employer_key));
+      const same = row.title ? logged.filter((application) => sameRole(application.title, row.title)) : logged;
+      if (same.length !== 1) continue;
+      result.settled += 1;
+      if (options.dryRun) continue;
+      settle.run(same[0].id, now, now, row.id);
+      row.status = "logged";
+      // Its rejection is offered as that application's outcome, even once the email is past the rescan window.
+      if (row.rejected_at && row.rejection_message_id && !same[0].outcomes.includes("rejection")) {
+        offerRejection.run(now, same[0].id, Math.max(row.rejected_at, same[0].submittedAt ?? 0), row.rejection_message_id, row.sender, row.subject);
+      }
+    }
+
     for (const message of [...messages].sort((a, b) => a.date - b.date)) {
       if (!message.messageId || seen.has(message.messageId)) continue;
       const finding = findUnloggedApplication(message, applications);
@@ -272,6 +318,17 @@ export function recordUnloggedApplications(
     }
   })();
   return result;
+}
+
+/**
+ * Whether two titles name the same role: one's words all appear in the other.
+ * Loose on purpose ("Software Engineer (Entry Level)" is "Software Engineer"),
+ * so a logged role is not offered again; a missed one costs only a suggestion.
+ */
+function sameRole(a: string, b: string) {
+  const words = (value: string) => new Set(normalizeTitleKey(value).split(" ").filter((word) => word.length > 1));
+  const [small, large] = [words(a), words(b)].sort((x, y) => x.size - y.size);
+  return small.size > 0 && [...small].every((word) => large.has(word));
 }
 
 function squash(key: string) {

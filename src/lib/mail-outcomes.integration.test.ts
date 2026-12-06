@@ -124,7 +124,7 @@ describe("matching a reply to an application", () => {
     expect(matchApplication(mail({ date: APPLIED - 10 * DAY }), [storage])).toBeNull();
   });
 
-  it("records only a clear rejection without asking", () => {
+  it("finds rejections and interviews, and passes over a receipt", () => {
     const findings = planMailOutcomes(
       [
         mail({ text: REJECTION_TEXT }),
@@ -137,16 +137,23 @@ describe("matching a reply to an application", () => {
       ],
       [storage, billing, pier]
     );
-    expect(findings.map((finding) => [finding.type, finding.application.id, finding.action])).toEqual([
-      ["rejection", 1, "record"],
-      ["interview", 3, "review"],
+    expect(findings.map((finding) => [finding.type, finding.application.id])).toEqual([
+      ["rejection", 1],
+      ["interview", 3],
     ]);
   });
 
-  it("does not reject an application twice", () => {
-    const findings = planMailOutcomes([mail({ text: REJECTION_TEXT }), mail({ text: REJECTION_TEXT, date: APPLIED + 9 * DAY })], [storage]);
-    expect(findings).toHaveLength(1);
+  it("offers each message once, and nothing for a role already rejected", () => {
+    const rejection = mail({ text: REJECTION_TEXT });
+    expect(planMailOutcomes([rejection, { ...rejection }], [storage])).toHaveLength(1);
     expect(planMailOutcomes([mail({ text: REJECTION_TEXT })], [{ ...storage, outcomes: ["rejection"] }])).toEqual([]);
+  });
+
+  it("offers every rejection email for one role, since either may be about another role", () => {
+    // A Product Owner rejection, with only Software Engineer logged, must not hide the real one that follows.
+    const otherRole = mail({ subject: "Update on your application", text: "Thank you for applying for the role of Product Owner. We will not move forward." });
+    const real = mail({ text: REJECTION_TEXT, date: APPLIED + 9 * DAY });
+    expect(planMailOutcomes([otherRole, real], [storage]).map((finding) => finding.message.messageId)).toEqual([otherRole.messageId, real.messageId]);
   });
 });
 
@@ -199,6 +206,7 @@ describe("recording outcomes from mail", () => {
   let outcomes: typeof import("./mail-outcomes");
   let applications: typeof import("./applications");
   let inbox: typeof import("./mail-inbox");
+  let unlogged: typeof import("./mail-unlogged");
   let submitted = 0;
 
   const eventsFor = (employer: string) =>
@@ -214,6 +222,7 @@ describe("recording outcomes from mail", () => {
     outcomes = await import("./mail-outcomes");
     applications = await import("./applications");
     inbox = await import("./mail-inbox");
+    unlogged = await import("./mail-unlogged");
     const job = (id: string, title: string): FetchedJob => ({
       externalJobId: id,
       title,
@@ -237,7 +246,7 @@ describe("recording outcomes from mail", () => {
     submitted = Date.now();
   });
 
-  it("records a clear rejection once and holds an interview for confirmation", () => {
+  it("holds a rejection and an interview for confirmation, recording nothing on its own", () => {
     const messages = [
       mail({ text: REJECTION_TEXT, date: submitted + DAY }),
       mail({
@@ -249,34 +258,40 @@ describe("recording outcomes from mail", () => {
     ];
 
     const preview = outcomes.processMailMessages(messages, { dryRun: true });
-    expect([preview.recorded.length, preview.suggested.length]).toEqual([1, 1]);
-    expect(eventsFor("Harbor Labs")).toEqual([]);
+    expect(preview.suggested.map((item) => [item.type, item.employer])).toEqual([
+      ["rejection", "Harbor Labs"],
+      ["interview", "Pier Systems"],
+    ]);
     expect(outcomes.listMailSuggestions()).toEqual([]);
 
     const first = outcomes.processMailMessages(messages);
-    expect(first.recorded.map((item) => [item.type, item.employer])).toEqual([["rejection", "Harbor Labs"]]);
-    expect(eventsFor("Harbor Labs")).toMatchObject([{ eventType: "rejection", source: "gmail", occurredAt: submitted + DAY }]);
+    expect(first.suggested).toHaveLength(2);
+    expect(eventsFor("Harbor Labs")).toEqual([]);
     expect(eventsFor("Pier Systems")).toEqual([]);
 
     // The same mail read again changes nothing.
     const again = outcomes.processMailMessages(messages);
-    expect([again.alreadyHandled, again.recorded.length, again.suggested.length]).toEqual([2, 0, 0]);
-    expect(eventsFor("Harbor Labs")).toHaveLength(1);
+    expect([again.alreadyHandled, again.suggested.length]).toEqual([2, 0]);
+    expect(outcomes.listMailSuggestions()).toHaveLength(2);
   });
 
   it("records a suggestion when accepted, as the outcome the user picks", () => {
-    const [suggestion] = outcomes.listMailSuggestions();
-    expect(suggestion).toMatchObject({
+    const [interview, rejection] = outcomes.listMailSuggestions();
+    expect(interview).toMatchObject({
       employer: "Pier Systems",
       type: "interview",
       sender: "Pier Systems",
       subject: "Interview with Pier Systems",
       alternatives: [],
     });
-    outcomes.resolveMailSuggestion(suggestion.id, { action: "accept", type: "screening" });
+    outcomes.resolveMailSuggestion(interview.id, { action: "accept", type: "screening" });
     expect(eventsFor("Pier Systems")).toMatchObject([{ eventType: "screening", source: "gmail" }]);
+    expect(() => outcomes.resolveMailSuggestion(interview.id, { action: "dismiss" })).toThrow("already handled");
+
+    expect(rejection).toMatchObject({ employer: "Harbor Labs", type: "rejection" });
+    outcomes.resolveMailSuggestion(rejection.id, { action: "accept" });
+    expect(eventsFor("Harbor Labs")).toMatchObject([{ eventType: "rejection", source: "gmail", occurredAt: submitted + DAY }]);
     expect(outcomes.listMailSuggestions()).toEqual([]);
-    expect(() => outcomes.resolveMailSuggestion(suggestion.id, { action: "dismiss" })).toThrow("already handled");
   });
 
   it("does not suggest a dismissed message again", () => {
@@ -315,6 +330,117 @@ describe("recording outcomes from mail", () => {
     const next = outcomes.mailCheckStart()!;
     expect(Date.now() - next).toBeGreaterThan(2.9 * DAY);
     expect(Date.now() - next).toBeLessThan(3.1 * DAY);
+  });
+
+  it("stops a backlog at the newest message read, so the next check reads the rest", async () => {
+    const config = { user: "person@example.com", password: "x", host: "imap.example.com", port: 993 };
+    const newestRead = Date.now() - 20 * DAY;
+    const fetchMail = async () => Object.assign([mail({ subject: "Weekly digest", date: newestRead })], { truncated: true });
+    await inbox.checkMailForOutcomes({ config, fetchMail });
+    // The next check starts the usual overlap before that message, not before now.
+    expect(outcomes.mailCheckStart()).toBe(newestRead - 3 * DAY);
+  });
+
+  it("offers a rejection for a role never logged only as that role, not as the logged one's outcome", async () => {
+    const config = { user: "person@example.com", password: "x", host: "imap.example.com", port: 993 };
+    const otherRole = mail({
+      subject: "Harbor Labs - Data Analyst - Application Update",
+      text: "After careful review, we have decided not to move forward with your application.",
+      date: submitted + 4 * DAY,
+    });
+    const result = await inbox.checkMailForOutcomes({ config, fetchMail: async () => [otherRole] });
+    expect(result.suggested).toEqual([]);
+    expect(outcomes.listMailSuggestions()).toEqual([]);
+    expect(unlogged.listUnloggedApplications()).toMatchObject([{ employer: "Harbor Labs", title: "Data Analyst" }]);
+
+    // The same from a hiring system, with the employer and role only in the body.
+    const relayed = (employer: string, role: string, date: number) =>
+      mail({
+        fromName: "Recruiting",
+        fromAddress: "no-reply@us.greenhouse-mail.io",
+        subject: "Application Update",
+        text: `Thank you for applying to ${employer}. We have decided not to move forward with your application for the ${role} role.`,
+        date,
+      });
+    const otherViaRelay = relayed("Pier Systems", "Product Designer", submitted + 5 * DAY);
+    expect((await inbox.checkMailForOutcomes({ config, fetchMail: async () => [otherViaRelay] })).suggested).toEqual([]);
+    expect(unlogged.listUnloggedApplications().map((row) => row.title)).toContain("Product Designer");
+    // Naming the logged role, it is that role's outcome only.
+    const loggedViaRelay = relayed("Pier Systems", "Software Engineer Intern", submitted + 6 * DAY);
+    const before = unlogged.listUnloggedApplications().length;
+    const result2 = await inbox.checkMailForOutcomes({ config, fetchMail: async () => [loggedViaRelay] });
+    expect(result2.suggested).toMatchObject([{ type: "rejection", title: "Software Engineer Intern" }]);
+    expect(unlogged.listUnloggedApplications()).toHaveLength(before);
+  });
+
+  it("withdraws an outcome suggestion made before the never-logged list claimed its message", async () => {
+    const config = { user: "person@example.com", password: "x", host: "imap.example.com", port: 993 };
+    const message = mail({
+      fromName: "Recruiting",
+      fromAddress: "no-reply@us.greenhouse-mail.io",
+      subject: "Application Update",
+      text: "Thank you for applying to Pier Systems. We have decided not to move forward with your application for the Platform Engineer role.",
+      date: submitted + 7 * DAY,
+    });
+    const pendingBefore = outcomes.listMailSuggestions().length;
+    // As an earlier version left it: offered as an outcome of the logged Pier Systems role.
+    outcomes.processMailMessages([message]);
+    expect(outcomes.listMailSuggestions()).toHaveLength(pendingBefore + 1);
+
+    await inbox.checkMailForOutcomes({ config, fetchMail: async () => [message] });
+    expect(outcomes.listMailSuggestions()).toHaveLength(pendingBefore);
+    expect(unlogged.listUnloggedApplications().map((row) => row.title)).toContain("Platform Engineer");
+  });
+
+  it("settles a never-logged role once you log it by hand, and offers its rejection as that role's outcome", async () => {
+    const config = { user: "person@example.com", password: "x", host: "imap.example.com", port: 993 };
+    const rejection = mail({
+      fromName: "Recruiting",
+      fromAddress: "no-reply@us.greenhouse-mail.io",
+      subject: "Quillfield - Backend Software Engineer - Application Update",
+      text: "Thank you for applying to Quillfield. After careful review, we have decided not to move forward with your application.",
+      date: Date.now() - 2 * 3_600_000,
+    });
+    await inbox.checkMailForOutcomes({ config, fetchMail: async () => [rejection] });
+    expect(unlogged.listUnloggedApplications().filter((row) => row.employer === "Quillfield")).toHaveLength(1);
+    const pendingBefore = outcomes.listMailSuggestions().length;
+
+    // Logged by hand, not from the suggestion.
+    const company = store.getCompanyForSync(
+      store.upsertCompany({ company: "Quillfield", careersUrl: "https://quillfield.example.com/careers", atsType: "custom", sourceCompanyKey: "quillfield", priority: 1 }).id
+    )!;
+    store.storeCompanyJobs(
+      company,
+      [
+        {
+          externalJobId: "q1",
+          title: "Backend Software Engineer",
+          location: "Seattle, WA",
+          url: "https://quillfield.example.com/jobs/q1",
+          description: "Build backend APIs in Go on AWS. New graduates welcome.",
+          descriptionHash: "hash-q1",
+          score: 20,
+          scoreReasons: ["Backend/service engineering"],
+        },
+      ],
+      Date.now(),
+      { feedComplete: false }
+    );
+    const { getDb } = await import("./db");
+    const job = getDb().prepare("SELECT id FROM canonical_jobs WHERE title = 'Backend Software Engineer'").get() as { id: number };
+    applications.logApplication(job.id, { submittedAt: Date.now() - 3 * 3_600_000 });
+
+    // The email is past the rescan window by now; the row still settles.
+    const result = await inbox.checkMailForOutcomes({ config, fetchMail: async () => [] });
+    expect(result.unlogged.settled).toBe(1);
+    expect(unlogged.listUnloggedApplications().filter((row) => row.employer === "Quillfield")).toEqual([]);
+    expect(outcomes.listMailSuggestions()).toHaveLength(pendingBefore + 1);
+    expect(outcomes.listMailSuggestions()).toContainEqual(expect.objectContaining({ employer: "Quillfield", type: "rejection" }));
+
+    // Read again, the email is not offered a second time in either place.
+    await inbox.checkMailForOutcomes({ config, fetchMail: async () => [rejection] });
+    expect(outcomes.listMailSuggestions()).toHaveLength(pendingBefore + 1);
+    expect(unlogged.listUnloggedApplications().filter((row) => row.employer === "Quillfield")).toEqual([]);
   });
 
   it("refuses to run without mailbox settings", async () => {

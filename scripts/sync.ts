@@ -73,7 +73,6 @@ async function main() {
         : false;
       const mail = {
         scanned: result.scanned,
-        recorded: result.recorded.length,
         toConfirm: result.suggested.length,
         alerts: { new: result.alerts.found, closed: result.alerts.closed, announced: fresh.length, notified: alerted },
         neverLogged: result.unlogged.found,

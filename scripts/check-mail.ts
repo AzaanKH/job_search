@@ -1,10 +1,10 @@
-// Reads replies to your applications from the mailbox: records outcomes, and
-// flags online assessments to take and interviews to schedule.
+// Reads replies to your applications from the mailbox: holds outcomes for you
+// to confirm, and flags online assessments to take and interviews to schedule.
 //
 // Usage: npm run mail:check [-- --dry-run] [--since=2026-10-01] [--no-notify]
-//   --dry-run    print what would be recorded; write nothing
+//   --dry-run    print what would be held for you; write nothing
 //   --since      start date; defaults to just before the last check, or your
-//                first application on the first run
+//                first application on the first run (30 days back if none)
 //   --no-notify  no desktop notification for new assessments or interviews
 //
 // Needs GMAIL_USER and GMAIL_APP_PASSWORD in .env.local. The mailbox is
@@ -39,7 +39,6 @@ async function main() {
   process.stdout.write(
     `${dryRun ? "Dry run: nothing was written.\n" : ""}` +
       `Read ${result.scanned} messages since ${result.since || "(no applications yet)"}; ${result.alreadyHandled} were handled before.\n\n` +
-      `${dryRun ? "Would record" : "Recorded"} ${result.recorded.length}:\n${result.recorded.map(line).join("")}\n` +
       `${dryRun ? "Would ask you to confirm" : "Waiting for you to confirm on Applications"} ${result.suggested.length}:\n${result.suggested.map(line).join("")}\n` +
       `Assessments and interviews: ${result.alerts.found} new, ${result.alerts.closed} closed by a completion email.\n` +
       `${dryRun ? "New and still due" : "Waiting for you"} ${open.length}:\n${open.map(alertLine).join("")}\n` +

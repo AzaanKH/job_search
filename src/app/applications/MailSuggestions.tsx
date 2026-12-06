@@ -29,8 +29,8 @@ const OUTCOME_LABELS: Record<OutcomeEventType, string> = {
 const CHOICES: OutcomeEventType[] = ["screening", "interview", "rejection", "offer"];
 
 /**
- * Replies found in the mailbox that were not clear enough to record on their
- * own. Clear rejections are recorded without asking and never appear here.
+ * Replies found in the mailbox, each waiting for a click: nothing read from
+ * mail is recorded until the user confirms it.
  */
 export default function MailSuggestions({ onChanged }: { onChanged: () => Promise<void> }) {
   const [data, setData] = useState<Response | null>(null);
@@ -64,7 +64,6 @@ export default function MailSuggestions({ onChanged }: { onChanged: () => Promis
     setBusy("check");
     try {
       const result = await request<{
-        recorded: number;
         suggested: number;
         scanned: number;
         alerts: number;
@@ -74,7 +73,7 @@ export default function MailSuggestions({ onChanged }: { onChanged: () => Promis
       });
       toast.success(`Read ${result.scanned} messages`, {
         description:
-          `Recorded ${result.recorded} outcome${result.recorded === 1 ? "" : "s"}; ${result.suggested} to confirm.` +
+          `${result.suggested} new outcome${result.suggested === 1 ? "" : "s"} to confirm.` +
           (result.alerts ? ` ${result.alerts} new assessment or interview request${result.alerts === 1 ? "" : "s"}.` : "") +
           (result.unlogged ? ` ${result.unlogged} application${result.unlogged === 1 ? "" : "s"} you never logged.` : ""),
       });
@@ -135,8 +134,7 @@ export default function MailSuggestions({ onChanged }: { onChanged: () => Promis
         </div>
         {data.suggestions.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Nothing to confirm. Clear rejections are recorded on their own; replies that could be an interview or an offer wait
-            here for you.
+            Nothing to confirm. Rejections, interviews and offers found in your email wait here until you confirm them.
           </p>
         ) : (
           <ul className="divide-y rounded-lg border bg-card text-sm">

@@ -26,6 +26,7 @@ const REJECTION =
 
 describe("reading a receipt", () => {
   it("finds the employer in the subject, the body, or the sender", () => {
+    expect(receiptEmployer(mail({ subject: "Thank You From Harbor Labs - Data Analyst" }))).toBe("Harbor Labs");
     expect(receiptEmployer(mail({}))).toBe("Harbor Labs");
     expect(receiptEmployer(mail({ fromName: "Workable", subject: "Thanks for applying to Pier Systems" }))).toBe("Pier Systems");
     expect(
@@ -67,6 +68,12 @@ describe("reading a receipt", () => {
     expect(findUnloggedApplication(mail({ subject: "Harbor Labs - Here is a new job that might interest you!" }), [])).toBeNull();
     const logged: MailApplication = { id: 1, employer: "Harbor Labs", title: "Software Engineer, Payments", submittedAt: START - DAY, outcomes: [] };
     expect(findUnloggedApplication(mail({}), [logged])).toBeNull();
+    // The same role in other words is still the logged one.
+    const entryLevel = { ...logged, title: "Software Engineer, Payments (Entry Level)" };
+    expect(findUnloggedApplication(mail({}), [entryLevel])).toBeNull();
+    // Another role at a logged employer is a new application.
+    const otherRole = mail({ subject: "Harbor Labs - Data Analyst - Application Received", text: "We received your application." });
+    expect(findUnloggedApplication(otherRole, [logged])).toEqual({ kind: "applied", employer: "Harbor Labs", title: "Data Analyst" });
     expect(findUnloggedApplication(mail({}), [])).toEqual({ kind: "applied", employer: "Harbor Labs", title: "Software Engineer, Payments" });
     expect(findUnloggedApplication(mail({ subject: "Your application to Harbor Labs", text: REJECTION }), [])).toMatchObject({ kind: "rejected" });
   });

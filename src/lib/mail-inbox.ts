@@ -4,9 +4,10 @@
 // mail-outcomes in memory; it is never written to disk.
 
 import { ImapFlow, type MessageStructureObject } from "imapflow";
+import { getDb } from "@/lib/db";
 import { htmlToText } from "@/lib/html-text";
 import { recordMailAlerts } from "@/lib/mail-alerts";
-import { recordUnloggedApplications } from "@/lib/mail-unlogged";
+import { isUnloggedApplicationMail, recordUnloggedApplications } from "@/lib/mail-unlogged";
 import {
   loadMailApplications,
   mailCheckStart,
@@ -20,8 +21,13 @@ export type MailConfig = { user: string; password: string; host: string; port: n
 
 /** Enough of a message to classify it; rejections state their decision early. */
 const MAX_BODY_BYTES = 12_000;
-/** A first run reads everything since the first application. */
+/** Messages read per check; a larger backlog continues on the next check. */
 const MAX_MESSAGES = 2000;
+/** How far back a first check reads when no application is logged yet. */
+const FIRST_CHECK_LOOKBACK_MS = 30 * 86_400_000;
+
+/** `truncated`: the search found more than one check reads; these are the oldest. */
+export type FetchedMail = MailMessage[] & { truncated?: boolean };
 /** Bodies are fetched this many messages per request; one request each took seconds. */
 const BODY_BATCH = 100;
 
@@ -94,7 +100,7 @@ export function decodeBodyPart(raw: Buffer, encoding: string, charset: string): 
   }
 }
 
-export async function fetchApplicationMail(config: MailConfig, since: Date): Promise<MailMessage[]> {
+export async function fetchApplicationMail(config: MailConfig, since: Date): Promise<FetchedMail> {
   const client = new ImapFlow({
     host: config.host,
     port: config.port,
@@ -122,7 +128,8 @@ export async function fetchApplicationMail(config: MailConfig, since: Date): Pro
     const lock = await client.getMailboxLock(folder, { readOnly: true });
     try {
       const found = await client.search(gmail ? { since, gmraw: GMAIL_QUERY } : { since }, { uid: true });
-      const uids = (found || []).slice(-MAX_MESSAGES);
+      // Oldest first, so a backlog is read in order across checks.
+      const uids = (found || []).slice(0, MAX_MESSAGES);
       if (uids.length === 0) return [];
 
       // Headers first, to learn which part of each message holds its text.
@@ -150,7 +157,8 @@ export async function fetchApplicationMail(config: MailConfig, since: Date): Pro
         }
       }
 
-      const messages: MailMessage[] = [];
+      const messages: FetchedMail = [];
+      messages.truncated = (found || []).length > MAX_MESSAGES;
       for (const header of headers) {
         const envelope = header.envelope;
         const messageId = envelope?.messageId?.trim();
@@ -195,20 +203,20 @@ export async function checkMailForOutcomes(
 ): Promise<MailCheckResult> {
   const config = options.config ?? mailConfigFromEnv();
   if (!config) throw new Error("Mail checking is not set up: add GMAIL_USER and GMAIL_APP_PASSWORD to .env.local");
-  const start = options.since?.getTime() ?? mailCheckStart();
-  if (start === null) {
-    const empty = { found: 0, closed: 0, fresh: [] };
-    return { scanned: 0, alreadyHandled: 0, recorded: [], suggested: [], since: "", dryRun: !!options.dryRun, alerts: empty, unlogged: { found: 0, updated: 0 } };
-  }
-  const since = new Date(start);
+  // Alerts and never-logged applications need no logged application to start from.
+  const since = new Date(options.since?.getTime() ?? mailCheckStart() ?? Date.now() - FIRST_CHECK_LOOKBACK_MS);
   const startedAt = Date.now();
   const messages = await (options.fetchMail ?? fetchApplicationMail)(config, since);
-  // Alerts first: the outcome pass may record a rejection, and an alert
-  // should still be judged against the applications as they were.
   const alerts = recordMailAlerts(messages, { dryRun: options.dryRun, selfAddress: config.user, applications: loadMailApplications() });
-  const report = processMailMessages(messages, { dryRun: options.dryRun });
-  // After outcomes, so mail about a logged application is never offered as a new one.
-  const unlogged = recordUnloggedApplications(messages, { dryRun: options.dryRun });
-  if (!options.dryRun) markMailChecked(startedAt);
+  // One routing decision, applied in one transaction: mail about an
+  // application never logged goes to that list alone, never also to outcomes.
+  const { report, unlogged } = getDb().transaction(() => ({
+    report: processMailMessages(messages, { dryRun: options.dryRun, skip: isUnloggedApplicationMail }),
+    unlogged: recordUnloggedApplications(messages, { dryRun: options.dryRun }),
+  }))();
+  // A backlog stops at the newest message read, so the next check picks up the rest.
+  const checkpoint = messages.truncated ? Math.max(...messages.map((message) => message.date)) : startedAt;
+  // A backlog with no readable message keeps the previous checkpoint.
+  if (!options.dryRun && Number.isFinite(checkpoint)) markMailChecked(checkpoint);
   return { ...report, since: since.toISOString().slice(0, 10), dryRun: !!options.dryRun, alerts, unlogged };
 }
