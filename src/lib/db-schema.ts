@@ -636,7 +636,7 @@ export const mailOutcomeSuggestions = sqliteTable(
     messageId: text("message_id").notNull(),
     sender: text("sender").notNull(),
     subject: text("subject").notNull(),
-    /** Why it was not recorded automatically. */
+    /** How the message was matched to the application, shown beside it. */
     reason: text("reason").notNull(),
     status: text("status").notNull().default("pending"),
     resolvedAt: integer("resolved_at"),

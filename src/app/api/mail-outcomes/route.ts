@@ -26,7 +26,6 @@ export async function POST() {
   try {
     const result = await checkMailForOutcomes();
     return Response.json({
-      recorded: result.recorded.length,
       suggested: result.suggested.length,
       scanned: result.scanned,
       alerts: result.alerts.found,

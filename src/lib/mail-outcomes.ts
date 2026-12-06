@@ -2,9 +2,10 @@
 // what it says (rejection, interview, assessment, offer), then matched to a
 // recorded application by employer and role title.
 //
-// Only a rejection that matches exactly one application is recorded without
-// asking. Everything else becomes a suggestion for the user to confirm: a
-// wrong interview or offer would distort the funnel more than a missing one.
+// Nothing is recorded without asking: every outcome, rejections included,
+// becomes a suggestion for the user to confirm. Wording that names the role
+// varies without end, and a wrong outcome distorts the funnel more than one
+// that waits for a click.
 // Message bodies are read in memory and never stored.
 
 import type Database from "better-sqlite3";
@@ -236,17 +237,19 @@ export type MailFinding = {
   message: MailMessage;
   type: OutcomeEventType;
   application: MailApplication;
-  /** Recorded without asking, or held for the user to confirm. */
-  action: "record" | "review";
   reason: string;
 };
 
-/** Decides what each message means for the recorded applications. */
+/** Decides what each message means for the recorded applications; each finding waits for the user. */
 export function planMailOutcomes(messages: MailMessage[], applications: MailApplication[]): MailFinding[] {
   const findings: MailFinding[] = [];
-  // Oldest first, so a rejection recorded here is known to later messages.
   const closed = new Map(applications.map((application) => [application.id, isClosed(application.outcomes)]));
+  // Each message once. Two rejection emails for one role are both offered:
+  // either may be about another role, and dismissing one must not lose the other.
+  const seen = new Set<string>();
   for (const message of [...messages].sort((a, b) => a.date - b.date)) {
+    if (seen.has(message.messageId)) continue;
+    seen.add(message.messageId);
     const classification = classifyMessage(message);
     if (!classification) continue;
     const match = matchApplication(message, applications);
@@ -256,16 +259,12 @@ export function planMailOutcomes(messages: MailMessage[], applications: MailAppl
     // worth asking about.
     if (match.bodyOnly && classification.type !== "rejection") continue;
     if (classification.type === "rejection" && closed.get(match.application.id)) continue;
-    const automatic = classification.type === "rejection" && match.certain;
-    if (automatic) closed.set(match.application.id, true);
     findings.push({
       message,
       type: classification.type,
       application: match.application,
-      action: automatic ? "record" : "review",
-      reason: automatic
-        ? match.note
-        : classification.type === "rejection"
+      reason:
+        classification.type === "rejection"
           ? match.note
           : `Looks like ${describe(classification.type)} ("${classification.phrase}"). ${match.certain ? "Confirm before it counts." : `${match.note}.`}`,
     });
@@ -309,19 +308,20 @@ export type MailReport = {
   scanned: number;
   /** Messages seen on an earlier run. */
   alreadyHandled: number;
-  recorded: MailReportItem[];
+  /** Held on Applications for the user to confirm. */
   suggested: MailReportItem[];
 };
 
 export type MailReportItem = { type: OutcomeEventType; employer: string; title: string; subject: string; date: number; reason: string };
 
 /**
- * Records what the messages show. With `dryRun` nothing is written and the
- * report says what would have been.
+ * Stores what the messages show as suggestions to confirm. With `dryRun`
+ * nothing is written and the report says what would have been.
  */
 export function processMailMessages(
   messages: MailMessage[],
-  options: { dryRun?: boolean; now?: number } = {},
+  /** `skip`: messages another reader answers for, never offered as outcomes. */
+  options: { dryRun?: boolean; now?: number; skip?: (message: MailMessage, applications: MailApplication[]) => boolean } = {},
   database: Database.Database = getDb()
 ): MailReport {
   const now = options.now ?? Date.now();
@@ -336,14 +336,35 @@ export function processMailMessages(
     ).map((row) => row.id)
   );
   const fresh = messages.filter((message) => message.messageId && !seen.has(message.messageId));
-  const report: MailReport = { scanned: messages.length, alreadyHandled: messages.length - fresh.length, recorded: [], suggested: [] };
+  const report: MailReport = { scanned: messages.length, alreadyHandled: messages.length - fresh.length, suggested: [] };
   const insertSuggestion = database.prepare(
     `INSERT INTO mail_outcome_suggestions (created_at, application_id, event_type, occurred_at, message_id, sender, subject, reason)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO NOTHING`
   );
 
   const apply = database.transaction(() => {
-    for (const finding of planMailOutcomes(fresh, loadMailApplications(database))) {
+    const applications = loadMailApplications(database);
+    const skip = options.skip;
+    const offered = skip ? fresh.filter((message) => !skip(message, applications)) : fresh;
+    if (skip && !options.dryRun) {
+      // A suggestion made before the other reader claimed its message (an
+      // older version, or an application logged since) is withdrawn, so the
+      // same email is never answered in both places.
+      const pending = new Map(
+        (
+          database.prepare("SELECT id, message_id AS messageId FROM mail_outcome_suggestions WHERE status = 'pending'").all() as Array<{
+            id: number;
+            messageId: string;
+          }>
+        ).map((row) => [row.messageId, row.id])
+      );
+      const withdraw = database.prepare("UPDATE mail_outcome_suggestions SET status = 'dismissed', resolved_at = ? WHERE id = ?");
+      for (const message of messages) {
+        const id = pending.get(message.messageId);
+        if (id !== undefined && skip(message, applications)) withdraw.run(now, id);
+      }
+    }
+    for (const finding of planMailOutcomes(offered, applications)) {
       const { message, application } = finding;
       // An outcome is never dated before its application.
       const occurredAt = Math.max(message.date, application.submittedAt ?? 0);
@@ -355,35 +376,18 @@ export function processMailMessages(
         date: occurredAt,
         reason: finding.reason,
       };
-      if (finding.action === "record") {
-        report.recorded.push(item);
-        if (!options.dryRun) {
-          recordApplicationEvent(
-            application.id,
-            {
-              type: finding.type,
-              occurredAt,
-              source: MAIL_EVENT_SOURCE,
-              externalId: message.messageId,
-              notes: `From email: ${message.subject}`.slice(0, 300),
-            },
-            database
-          );
-        }
-      } else {
-        report.suggested.push(item);
-        if (!options.dryRun) {
-          insertSuggestion.run(
-            now,
-            application.id,
-            finding.type,
-            occurredAt,
-            message.messageId,
-            (message.fromName || message.fromAddress).slice(0, 200),
-            message.subject.slice(0, 300),
-            finding.reason
-          );
-        }
+      report.suggested.push(item);
+      if (!options.dryRun) {
+        insertSuggestion.run(
+          now,
+          application.id,
+          finding.type,
+          occurredAt,
+          message.messageId,
+          (message.fromName || message.fromAddress).slice(0, 200),
+          message.subject.slice(0, 300),
+          finding.reason
+        );
       }
     }
   });

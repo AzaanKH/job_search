@@ -171,7 +171,7 @@ What it does:
 - The mailbox is opened read-only. Nothing is marked read, moved, labelled, or deleted.
 - It searches mail since your first application (later, since just before the last check) for application-related messages, skipping sent mail, chats, and the Promotions and Social tabs, and reads at most the first 12 KB of each.
 - A message is matched to an application by the employer's name in the sender or subject and, when you applied to several roles there, by the role title it quotes.
-- A rejection that matches exactly one application is recorded on its own. Anything else (a possible interview, assessment, or offer, or a rejection that does not say which role) appears under **From your inbox** on Applications, where you confirm it, change what it is, pick the role it is about, or dismiss it.
+- Nothing is recorded on its own. Every outcome it finds, rejections included, appears under **From your inbox** on Applications with the role it guessed and why, where you confirm it, change what it is, pick the role it is about, or dismiss it. A rejection email often names a role in wording no rule anticipates, and one click costs less than a rejection logged on the wrong application.
 - Stored: the outcome, its date, the sender name, the subject line, and the message ID (so a message is never counted twice). Message bodies are not stored.
 
 #### Assessments and interviews to act on
