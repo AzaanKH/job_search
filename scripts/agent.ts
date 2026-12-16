@@ -31,6 +31,7 @@ import { parseEmployerSize } from "../src/lib/employer-size";
 import { LEAD_AREAS, listLeads, type LeadArea, type LeadStatus, type SignalSource } from "../src/lib/company-signals";
 import { HN_AREAS, listHnPosts, listHnThreads, type HnArea } from "../src/lib/hn-hiring";
 import { getRecommendations, getSyncHealth, listCompanies } from "../src/lib/job-store";
+import { localCalendarDate } from "../src/lib/local-date";
 import { LOCATION_AREAS, type LocationArea } from "../src/lib/location-area";
 import { listMailAlerts } from "../src/lib/mail-alerts";
 import { listMailSuggestions } from "../src/lib/mail-outcomes";
@@ -369,10 +370,9 @@ function alertView(alert: ReturnType<typeof listMailAlerts>[number]) {
   };
 }
 
+/** The calendar day in the queue's time zone (QUEUE_TIMEZONE), the day Today counts in. */
 function iso(value: number | string | null | undefined) {
-  if (value === null || value === undefined || value === "") return undefined;
-  const date = new Date(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString().slice(0, 10);
+  return localCalendarDate(value);
 }
 
 try {

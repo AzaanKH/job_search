@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { getDb } from "@/lib/db";
-import { getRecommendations } from "@/lib/job-store";
+import { listActiveRecommendations } from "@/lib/job-store";
 import { LOCATION_AREAS, type LocationArea } from "@/lib/location-area";
 import { DEFAULT_MATCH_AGE_DAYS } from "@/lib/posting-dates";
 
@@ -44,9 +44,12 @@ export function collectSyncDigest(area: LocationArea, now = Date.now(), database
     )
     .run(MARKER_KEY, String(now), now);
   if (since === null || !Number.isFinite(since)) return { area, since: null, roles: [] };
-  const roles = getRecommendations({ status: "active", area, limit: 250, maxAgeDays: DEFAULT_MATCH_AGE_DAYS, now })
-    .filter((role) => role.firstRecommendedAt > since && role.firstRecommendedAt <= now)
-    .map((role) => ({ title: role.title, employer: role.employer ?? role.company, location: role.location }));
+  // The interval is filtered before ranking and nothing is capped, so new
+  // roles ranked below a full page of older ones are still reported.
+  const roles = listActiveRecommendations(
+    { area, maxAgeDays: DEFAULT_MATCH_AGE_DAYS, firstRecommended: { after: since, through: now }, now },
+    database
+  ).map((role) => ({ title: role.title, employer: role.employer ?? role.company, location: role.location }));
   return { area, since, roles };
 }
 

@@ -9,7 +9,7 @@ import { listContacts, type Contact } from "@/lib/contacts";
 import { getDb } from "@/lib/db";
 import { getApprovedEvidence } from "@/lib/evidence-bank";
 import { normalizeEmployerKey } from "@/lib/job-identity";
-import { getRecommendations } from "@/lib/job-store";
+import { listActiveRecommendations } from "@/lib/job-store";
 
 const TARGETS_KEY = "targets:v1";
 const TOP_MATCHES = 3;
@@ -107,18 +107,16 @@ export function listTargets(database: Database.Database = getDb()): TargetSummar
   const keyOf = new Map(targets.map((target) => [target.employer, targetKey(target.employer)]));
   const allKeys = new Set([...keyOf.values()].flatMap(keysFor));
 
-  const activeCounts = new Map<string, number>();
-  for (const row of database
-    .prepare(
-      `SELECT c.employer_key AS key, COUNT(*) AS n FROM job_recommendations r
-       JOIN canonical_jobs c ON c.id = r.canonical_job_id
-       WHERE r.status = 'active' AND c.merged_into_id IS NULL GROUP BY c.employer_key`
-    )
-    .all() as Array<{ key: string | null; n: number }>) {
-    const key = (row.key ?? "").replace(/^the /, "");
-    activeCounts.set(key, (activeCounts.get(key) ?? 0) + row.n);
+  // Every visible match at a target, in triage order and uncapped, so one
+  // busy target cannot crowd another out. Counts and top matches both come
+  // from this list and so follow the same visibility rules as Matches.
+  const matchesByKey = new Map<string, ReturnType<typeof listActiveRecommendations>>();
+  for (const match of listActiveRecommendations({ employerKeys: allKeys }, database)) {
+    const key = targetKey(match.employer ?? match.company);
+    const list = matchesByKey.get(key);
+    if (list) list.push(match);
+    else matchesByKey.set(key, [match]);
   }
-  const ranked = getRecommendations({ status: "active", limit: 250, employerKeys: allKeys });
   const applications = listApplications({}, database);
   const contacts = listContacts({}, database);
   const boards = database
@@ -146,9 +144,8 @@ export function listTargets(database: Database.Database = getDb()): TargetSummar
             failing: board.last_status === "failed" || board.last_status === "anomaly",
           }
         : null,
-      activeMatches: activeCounts.get(key) ?? 0,
-      topMatches: ranked
-        .filter((match) => targetKey(match.employer ?? match.company) === key)
+      activeMatches: matchesByKey.get(key)?.length ?? 0,
+      topMatches: (matchesByKey.get(key) ?? [])
         .slice(0, TOP_MATCHES)
         .map((match) => ({ canonicalJobId: match.canonicalJobId, title: match.title, location: match.location, url: match.url })),
       applications: {

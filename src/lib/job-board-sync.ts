@@ -399,7 +399,11 @@ export async function syncActiveCompanies(
 export async function syncDueCompanies(
   options: FetchOptions & { limit?: number } = {}
 ): Promise<SyncAllResult> {
-  const companies = takeWorkdayShare(listDueSupportedCompanies(Date.now(), options.limit ?? 50));
+  // At most WORKDAY_BOARDS_PER_RUN Workday boards (they share one rate limit);
+  // the rest go next run, so they spread across the hours. During a cooldown
+  // they would only be deferred: leave their slots to other boards.
+  const workdayLimit = workdayCooldownUntil() ? 0 : WORKDAY_BOARDS_PER_RUN;
+  const companies = listDueSupportedCompanies(Date.now(), options.limit ?? 50, { workdayLimit });
   return { checkedCompanies: companies.length, results: await syncBoards(companies, options) };
 }
 
@@ -427,16 +431,6 @@ async function syncBoards(companies: MonitoredCompany[], options: FetchOptions) 
     mapWithConcurrency(companies.filter((company) => company.atsType === "workday"), 1, syncOrReport),
   ]);
   return [...others, ...workday];
-}
-
-/**
- * Due boards with at most WORKDAY_BOARDS_PER_RUN Workday ones (all share one
- * rate limit). The due list is most-overdue first, so the rest go next run and
- * Workday boards spread across the hours instead of all coming due together.
- */
-function takeWorkdayShare(companies: MonitoredCompany[]) {
-  let workday = 0;
-  return companies.filter((company) => company.atsType !== "workday" || ++workday <= WORKDAY_BOARDS_PER_RUN);
 }
 
 /**

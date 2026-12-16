@@ -212,7 +212,7 @@ export function listActiveSupportedCompanies(limit?: number) {
     .prepare(
       `SELECT * FROM monitored_companies
        WHERE active = 1 AND ats_type IN ('greenhouse', 'lever', 'ashby', 'workday', 'smartrecruiters', 'custom')
-       ORDER BY priority ASC, company ASC`
+       ORDER BY priority ASC, company ASC, id ASC`
     )
     .all() as CompanyRow[];
 
@@ -228,10 +228,21 @@ type StoredEvaluationColumns = {
   role_type: string | null;
 };
 
-export function listDueSupportedCompanies(now = Date.now(), limit = 50) {
+/**
+ * Due boards, most overdue first by getNextDueAt (failure backoff included).
+ * The sort is stable, so equal due times keep the priority, name, id order.
+ * `workdayLimit` caps Workday boards before `limit` is applied, so the boards
+ * it leaves out do not use up slots that other due boards could have.
+ */
+export function listDueSupportedCompanies(now = Date.now(), limit = 50, { workdayLimit = Infinity } = {}) {
   const streaks = listFailureStreaks();
+  let workday = 0;
   return listActiveSupportedCompanies(1000)
-    .filter((company) => getNextDueAt(company, streaks.get(company._id)) <= now)
+    .map((company) => ({ company, dueAt: getNextDueAt(company, streaks.get(company._id)) }))
+    .filter(({ dueAt }) => dueAt <= now)
+    .sort((a, b) => a.dueAt - b.dueAt)
+    .map(({ company }) => company)
+    .filter((company) => company.atsType !== "workday" || ++workday <= workdayLimit)
     .slice(0, boundedLimit(limit, 250));
 }
 
@@ -679,9 +690,7 @@ const RECOMMENDATION_SELECT = `
 // eligibility stays visible and is labelled.
 const VISIBLE_ACTIVE = `(r.status <> 'active' OR c.eligibility_status IS NULL OR c.eligibility_status <> 'ineligible')`;
 
-export function getRecommendations(options: {
-  status?: RecommendationStatus;
-  limit?: number;
+type RecommendationFilters = {
   area?: LocationArea;
   roleKind?: RoleKind;
   /** Hide postings older than this many days (see postedWithin). */
@@ -691,17 +700,19 @@ export function getRecommendations(options: {
   /** "smaller" hides the largest employers (see employer-size). */
   employerSize?: EmployerSize;
   now?: number;
-}) {
+};
+
+export function getRecommendations(options: RecommendationFilters & { status?: RecommendationStatus; limit?: number }) {
   const limit = boundedLimit(options.limit, 250);
+  const database = getDb();
+  if (options.status === "active") {
+    return listActiveRecommendations({ ...options, limit }, database);
+  }
   // Location strings and posted dates need parsing, so those filters read
   // every row and apply the limit afterwards.
   const area = options.area ?? "all";
   const roleKind = options.roleKind ?? "all";
   const employerSize = options.employerSize ?? "all";
-  const database = getDb();
-  if (options.status === "active") {
-    return rankedActiveRecommendations(database, { ...options, area, roleKind, employerSize, limit });
-  }
   const queryLimit =
     area === "all" && roleKind === "all" && employerSize === "all" && options.maxAgeDays === undefined ? limit : -1;
   const largeKeys = employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
@@ -742,26 +753,27 @@ export function getRecommendations(options: {
 }
 
 /**
- * Active matches in triage order. The fit score alone ties most roles, so
- * every active row is ranked (see match-rank) before the limit applies.
+ * Rank all matching roles before applying the optional page limit. Digests
+ * and company summaries need the full set, including lower-ranked matches.
  */
-function rankedActiveRecommendations(
-  database: Database.Database,
-  options: {
-    limit: number;
-    area: LocationArea;
-    roleKind: RoleKind;
-    employerSize: EmployerSize;
-    maxAgeDays?: number;
-    employerKeys?: ReadonlySet<string>;
-    now?: number;
-  }
+export function listActiveRecommendations(
+  options: RecommendationFilters & {
+    limit?: number;
+    firstRecommended?: { after: number; through: number };
+  } = {},
+  database: Database.Database = getDb()
 ): RecommendationSummary[] {
   const now = options.now ?? Date.now();
-  const largeKeys = options.employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
+  const area = options.area ?? "all";
+  const roleKind = options.roleKind ?? "all";
+  const employerSize = options.employerSize ?? "all";
+  const largeKeys = employerSize === "all" ? new Set<string>() : largeEmployerKeys(database);
+  const window = options.firstRecommended;
+  const interval = window ? "AND r.first_recommended_at > ? AND r.first_recommended_at <= ?" : "";
   const rows = database
-    .prepare(`${RECOMMENDATION_SELECT} WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE}`)
-    .all(RECOMMENDATION_SCORE_THRESHOLD) as RecommendationRow[];
+    .prepare(`${RECOMMENDATION_SELECT} WHERE r.status = 'active' AND r.score >= ? AND ${VISIBLE_ACTIVE} ${interval}`)
+    .all(RECOMMENDATION_SCORE_THRESHOLD, ...(window ? [window.after, window.through] : [])) as RecommendationRow[];
+  if (!rows.length) return [];
   const preferences = loadTriagePreferences(database);
   const contacts = new Map(
     (
@@ -770,13 +782,13 @@ function rankedActiveRecommendations(
         .all() as Array<{ employer_key: string; n: number }>
     ).map((row) => [row.employer_key, row.n])
   );
-  return rows
+  const ranked = rows
     .filter(
       (row) =>
         (!options.employerKeys || options.employerKeys.has(row.canonical_employer_key ?? "")) &&
-        inEmployerSize(row.canonical_employer_key, options.employerSize, largeKeys) &&
-        (options.area === "all" || inLocationArea(recommendationLocations(row), options.area)) &&
-        inRoleKind(row.role_type, options.roleKind) &&
+        inEmployerSize(row.canonical_employer_key, employerSize, largeKeys) &&
+        (area === "all" || inLocationArea(recommendationLocations(row), area)) &&
+        inRoleKind(row.role_type, roleKind) &&
         postedWithin({ postedAt: row.posted_at, firstSeenAt: row.first_seen_at }, options.maxAgeDays, now)
     )
     .map((row) => ({
@@ -796,8 +808,8 @@ function rankedActiveRecommendations(
         now
       ),
     }))
-    .sort((a, b) => b.rank.rank - a.rank.rank || b.row.last_recommended_at - a.row.last_recommended_at || b.row.id - a.row.id)
-    .slice(0, options.limit)
+    .sort((a, b) => b.rank.rank - a.rank.rank || b.row.last_recommended_at - a.row.last_recommended_at || b.row.id - a.row.id);
+  return (options.limit === undefined ? ranked : ranked.slice(0, options.limit))
     .map(({ row, rank }) => ({
       ...mapRecommendationRow(row),
       rank: rank.rank,

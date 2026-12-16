@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { rollbackAfterTest } from "@/test/rollback";
 import { EMPTY_PREFERENCES, rankMatch, titleWords, type TriagePreferences } from "./match-rank";
 import type { FetchedJob } from "./types";
 
@@ -63,6 +64,8 @@ describe("match ranking", () => {
 });
 
 describe("triage on stored matches", () => {
+  beforeEach(rollbackAfterTest);
+
   let store: typeof import("./job-store");
   let rank: typeof import("./match-rank");
 

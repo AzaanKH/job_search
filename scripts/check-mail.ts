@@ -11,6 +11,7 @@
 // opened read-only.
 
 import { loadEnvConfig } from "@next/env";
+import { localCalendarDate } from "../src/lib/local-date";
 import { alertNotification, listMailAlerts } from "../src/lib/mail-alerts";
 import { checkMailForOutcomes } from "../src/lib/mail-inbox";
 import type { MailReportItem } from "../src/lib/mail-outcomes";
@@ -25,7 +26,8 @@ async function main() {
   if (since && Number.isNaN(since.getTime())) throw new Error("--since must be a date like 2026-10-01");
 
   const result = await checkMailForOutcomes({ dryRun, since });
-  const day = (time: number) => new Date(time).toISOString().slice(0, 10);
+  // The calendar day in the queue's time zone, not UTC: a deadline late in the evening stays on its day.
+  const day = (time: number) => localCalendarDate(time);
   const line = (item: MailReportItem) =>
     `  ${day(item.date)}  ${item.type.padEnd(9)}  ${item.employer}: ${item.title}\n` +
     `              "${item.subject}"\n              ${item.reason}\n`;

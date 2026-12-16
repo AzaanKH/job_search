@@ -190,9 +190,11 @@ The same check watches for email that asks you to do something: take an online a
 
 - A new request raises a Windows notification from the sync (or `npm run mail:check`); clicking it opens **Action needed** at the top of Applications. A notice on the Today strip stays up while any are open, with the nearest due date. `--no-notify` turns the notification off.
 - Each request shows the employer, the deadline when the email states one ("within 7 days", "by December 8"), and an **Open email** link to the message in Gmail. Mark it **Done** or **Not a request**.
-- A later "thanks for completing the challenge" email closes the request on its own. Reminders fold into the first request and move its deadline.
+- A completion email closes a single matching assessment or interview request. If several open requests could match, they stay open for review. A reminder updates the deadline of a matching open request. If the match is unclear, the reminder appears separately.
+- Business days count Monday through Friday, including holidays. The tracker calculates calendar deadlines in the computer's local time. Terminal reports and briefs display dates in `QUEUE_TIMEZONE`.
 - Requests older than three days when first read are not announced; one whose deadline has passed is filed as done.
-- Promises ("if you are selected, we will reach out to schedule an interview"), receipts, rejections, and newsletters are ignored. Stored: kind, employer guess, deadline, sender, subject, and message ID.
+- The tracker skips hypothetical next steps, rejections and newsletters. An application receipt can still raise an alert if it includes a direct request to take a test or book an interview.
+- Alerts store the request type, matched phrase, employer, sender, subject, message ID, dates and status. When the tracker can identify the application, it also saves a link to that application. It does not store the full email body.
 
 #### Applications you never logged
 
@@ -210,11 +212,13 @@ Limits: an app password grants full mailbox access, so keep `.env.local` private
 - `npm run sync:full` performs a full direct-board reconciliation and discovery run.
 - Flags: `--sources=simplify,jobbie,adzuna,usajobs`, `--no-direct`, `--no-discovery`, `--enrich=40` (description enrichment per run), `--verify=25` (availability checks per run), `--no-contacts` (skip the posting contact scan), `--no-mail`, `--no-signals` (skip Leads sources).
 - Priority 1 boards are due every 2 hours, priority 2 every 6 hours, and priorities 3–5 every 12 hours. Workday boards are due every 6, 12, and 24 hours.
-- Workday limits requests by address across every `myworkdayjobs.com` tenant, so all Workday traffic (lists, descriptions, availability checks) goes through one lane: one request at a time, about a second apart with jitter (`WORKDAY_REQUEST_GAP_MS`), and at most 5 Workday boards per scheduled run. A 429 or Cloudflare challenge pauses Workday for two hours; boards due in that window are deferred, not marked failed, and the pause survives restarts. Descriptions already stored are reused, and at most 15 new descriptions are fetched per board per run.
+- Each scheduled run takes up to 50 boards, starting with the most overdue. The due time includes any retry delay. Priority and then company name break ties. At most 5 Workday boards run per batch, leaving the remaining slots for other due boards.
+- Workday limits requests by address across all `myworkdayjobs.com` tenants. The app sends one Workday request at a time, about a second apart with jitter (`WORKDAY_REQUEST_GAP_MS`). It reuses stored descriptions and fetches at most 15 new descriptions per board per run.
+- A 429 or Cloudflare challenge pauses Workday for two hours, even across restarts. Scheduled runs skip Workday during the pause. If the pause begins mid-run, remaining Workday boards wait until a later run. Skipped boards record no failures.
 - Jobs are only closed after two consecutive complete syncs fail to see them. Filtered, truncated, and search-based fetches never count misses.
 - Empty or implausibly small feeds are recorded as anomalies and do not modify stored jobs.
 - A board that keeps failing is retried less often: each further failure doubles the wait from the last attempt, up to three days, and one success resets it. Syncing a single company from **Companies** ignores the wait.
-- After a sync, new matches in your area raise a Windows desktop notification (`SYNC_NOTIFY_AREA`: `seattle`, `washington`, `all`, or `off`; `--no-notify` skips it). The first run only records a starting point.
+- After a sync, a Windows notification counts all new matches in your area within the 60-day posting window, even those ranked below the first 250. The first run only records a starting point. Set `SYNC_NOTIFY_AREA` to `seattle`, `washington`, `all`, or `off`. Use `--no-notify` to skip the notification.
 - **Matches** hides postings older than 60 days by default; change **Posted** to see older ones.
 - Similar roles from one employer with no shared posting id wait under **Possible duplicates** on Sync Health, where you merge them or keep them apart.
 

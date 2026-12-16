@@ -39,11 +39,56 @@ const ASSESSMENT_ASK =
 const INTERVIEW_ASK =
   /\b((?:schedule|book|pick|select|choose|find|reserve|grab) (?:a |an |your |the |some )?(?:time|times|slot|slots|interview|call|meeting)|(?:share|send|provide|let us know) (?:us |me )?(?:with )?your availability|your availability (?:for|to|over|this|next)|(?:what|which) (?:times?|days?) (?:work|works|would work)|scheduling link|self[- ]schedul\w*|invit\w* (?:you )?to (?:an? |the )?(?:interview|phone screen|technical screen|onsite|on-site|final round|virtual onsite|conversation)|like to (?:invite you|schedule|set up|move you forward|interview you|speak with you|talk with you|chat with you)|move (?:you )?forward (?:to|with) (?:an? |the )?(?:interview|next round|phone screen|technical)|next (?:step|round) (?:is|will be) (?:an? )?(?:interview|call|phone screen|technical)|calendly\.com|goodtime\.io)\b/i;
 
-// A receipt for work already done is not a request.
-const DONE = /\b(thank(?:s| you) for (?:taking|completing|submitting your (?:assessment|challenge|test))|(?:has|have) been (?:received|submitted|completed)|you(?:'ve| have) (?:completed|submitted|finished)|interview (?:is )?confirmed|confirmation of your interview|has been (?:scheduled|rescheduled|cancell?ed))\b/i;
-// "If you are selected, we will invite you to interview" promises nothing.
-const HYPOTHETICAL =
-  /\b(if (?:you are |you're |we )?(?:selected|chosen|shortlisted|a (?:fit|match))|if (?:your|you have) (?:experience|background|qualifications|skills|profile)|should (?:you|your (?:background|qualifications|experience)) (?:be|match|meet)|will (?:be in touch|contact you|reach out)|may (?:invite|contact|reach out)|once we(?:'ve| have) (?:had a chance to )?review)\b/i;
+// Work already done. These close earlier requests of their kind and are not
+// requests themselves: "thanks for taking the coding challenge" ends an
+// assessment, never an interview.
+const ASSESSMENT_WORK = String.raw`(?:online assessment|assessment|(?:coding |technical |code )?(?:challenge|test|exercise)|take[- ]home|assignment|(?:digital|video|recorded|one[- ]way|on[- ]demand) interview)`;
+const ASSESSMENT_DONE = new RegExp(
+  [
+    String.raw`thank(?:s| you) for (?:taking|completing|submitting|finishing) (?:the |your |our |this )?(?:[\w&'-]+ ){0,6}?${ASSESSMENT_WORK}`,
+    String.raw`${ASSESSMENT_WORK}(?: (?:results?|responses?|submission|answers))? (?:has|have) been (?:received|submitted|completed)`,
+    String.raw`you(?:'ve| have) (?:successfully )?(?:completed|submitted|finished) (?:the |your |our |this )?(?:[\w&'-]+ ){0,6}?${ASSESSMENT_WORK}`,
+    String.raw`(?:assessment|challenge|test) (?:completed|submitted)`,
+  ]
+    .map((pattern) => String.raw`\b${pattern}\b`)
+    .join("|"),
+  "gi"
+);
+// A time is set: the request to schedule is answered, and a reschedule link in
+// the confirmation is not a new request.
+const INTERVIEW_BOOKED =
+  /\b(interview (?:is |has been )?(?:confirmed|scheduled|booked|rescheduled)|confirmation of your interview|(?:call|meeting|phone screen|conversation) (?:is |has been )(?:confirmed|scheduled|booked|rescheduled)|(?:thank(?:s| you) for (?:scheduling|booking|confirming)|you(?:'ve| have) (?:successfully )?(?:scheduled|booked)) (?:[\w'-]+ ){0,5}?(?:interview|call|meeting|phone screen|conversation|time|slot))\b/gi;
+// The interview happened. It closes the request to schedule it, but the same
+// message may ask for the next round.
+const INTERVIEW_HELD = /\bthank(?:s| you) for (?:interviewing|(?:taking the time to )?(?:speak|meet|talk|interview)(?:ing)? with)\b/gi;
+const PLEASE_TAKE = /\b(?:please|kindly) (?:complete|take|finish|start)\b/i;
+// A completion receipt can also give explicit instructions for a second test.
+const NEXT_ASSESSMENT = new RegExp(
+  String.raw`${PLEASE_TAKE.source} (?:a |an |the |our |your )?(?:another|second|third|next|additional|final|follow[- ]up) ${ASSESSMENT_WORK}\b`,
+  "i"
+);
+// "Once you have completed the assessment, we will review it" is an instruction, not a receipt.
+const PROSPECTIVE_LEAD = /\b(?:once|when|after|if|until|before|as soon as)\b[^.!?\n]{0,40}$/i;
+
+// "If you are selected, we will invite you to interview" promises nothing. A
+// condition anywhere in the request's sentence makes it hypothetical.
+const CONDITION =
+  /\b(if (?:you are |you're |we )?(?:selected|chosen|shortlisted|a (?:fit|match))|if (?:your|you have) (?:experience|background|qualifications|skills|profile)|should (?:you|your (?:background|qualifications|experience)) (?:be|match|meet)|(?:for|to|only) (?:shortlisted|selected|qualified|successful) (?:applicants|candidates)|(?:shortlisted|selected|qualified|successful) (?:applicants|candidates) will|(?:may|might|could) be (?:invited|asked|contacted))\b/i;
+// A promise of later contact makes it hypothetical only when it leads up to the
+// request ("we will reach out to schedule an interview"), not when it follows
+// one ("please complete it within 7 days and we will reach out").
+const FUTURE_LEAD =
+  /\b(will (?:be in touch|contact you|reach out)|(?:may|might) (?:invite|contact|reach out)|you(?:'ll| will| may| might| could) (?:soon |shortly )?receive|once we(?:'ve| have) (?:had a chance to )?review)\b/i;
+// A receipt for an application describes the process ("the next step is an
+// interview"); only a direct request in it counts. "Thanks for your interest"
+// is not a receipt: it opens invitations as often.
+const APPLICATION_RECEIPT =
+  /\b((?:received|have received|we got) your application|application (?:has been |was )?(?:received|submitted)|successfully (?:applied|submitted)|thank(?:s| you) for (?:applying|submitting your application|your application))\b/i;
+// "Move you forward" is a decision about you; "move forward" describes the process.
+const PROCESS_STEP = /^(?:next (?:step|round)|move forward)/i;
+// A reminder of a request already open, not a new one.
+const REMINDER =
+  /\b(reminder|remind(?:ing)? you|checking in|following up on|(?:have not|haven't|not yet) (?:yet )?(?:completed|started|taken|finished|scheduled|booked|responded|picked|chosen|submitted)|still (?:waiting|pending|need)|expires? (?:soon|tomorrow|today|tonight)|(?:last|final) (?:chance|reminder|call)|time is running out|(?:hours?|days?) left)\b/i;
 // Digests, newsletters, job boards and course mail talk about interviews too.
 const NOISE_SENDER =
   /(ziprecruiter|leetcode|substack|theathletic|glassdoor|medium\.com|jobright|dice\.com|wellfound|builtin|handshake(?:mail)?\.|linkedin|indeed\.com|monster|careerbuilder|simplify\.jobs|trueup|coursera|udemy|newsletter|marketing|news@|digest)/i;
@@ -53,47 +98,121 @@ const GENERIC_SUBJECT_WORD = /^(?:update|reminder|interview|application|next ste
 const VENDOR_NAME =/\b(hackerrank|codesignal|codility|coderbyte|hirevue|karat|greenhouse|lever|ashby|workday|icims|smartrecruiters|gem|calendly|goodtime|notifications?|no[- ]?reply|do[- ]?not[- ]?reply)\b/i;
 
 export function detectMailAlert(
-  message: Pick<MailMessage, "subject" | "text" | "fromName" | "fromAddress" | "date" | "messageId">,
+  message: MailMessage,
   options: { selfAddress?: string; applications?: MailApplication[] } = {}
 ): DetectedAlert | null {
-  const from = message.fromAddress.toLowerCase();
-  if (options.selfAddress && from === options.selfAddress.toLowerCase()) return null;
-  if (NOISE_SENDER.test(from) || NOISE_SENDER.test(message.fromName) || NOISE_SUBJECT.test(message.subject)) return null;
+  if (isIgnoredSender(message, options.selfAddress)) return null;
+  return requestedWork(message, completedWork(message), options.applications);
+}
 
-  const content = `${message.subject}\n${message.text}`;
+function requestedWork(message: MailMessage, done: Set<CompletedWork>, applications?: MailApplication[]): DetectedAlert | null {
+  const content = `${message.subject}\n\n${message.text}`;
   // A decision ends the process; nothing left to do.
   const outcome = classifyMessage(message);
   if (outcome && (outcome.type === "rejection" || outcome.type === "offer")) return null;
-  if (DONE.test(message.subject) || (DONE.test(content) && !ASSESSMENT_ASK.test(message.subject) && !INTERVIEW_ASK.test(message.subject))) return null;
+  const receipt = APPLICATION_RECEIPT.test(`${message.subject}\n${message.text.slice(0, 1500)}`);
 
   let kind: AlertKind | null = null;
   let phrase = "";
-  const assessmentAsk = content.match(ASSESSMENT_ASK);
-  if (assessmentAsk && (ASSESSMENT_TOOL.test(content) || ASSESSMENT_NOUN.test(content)) && !hypotheticalAround(content, assessmentAsk.index ?? 0)) {
+  const assessmentPattern = done.has("assessment") ? NEXT_ASSESSMENT : ASSESSMENT_ASK;
+  const assessmentAsk = ASSESSMENT_TOOL.test(content) || ASSESSMENT_NOUN.test(content)
+    ? firstRequest(content, assessmentPattern, (ask) => !receipt || concreteAssessment(content, ask, message.date))
+    : null;
+  if (assessmentAsk) {
     kind = "assessment";
     phrase = assessmentAsk[0];
-  } else {
-    const interviewAsk = content.match(INTERVIEW_ASK);
-    if (interviewAsk && !hypotheticalAround(content, interviewAsk.index ?? 0)) {
+  } else if (!done.has("interview booked")) {
+    const interviewAsk = firstRequest(content, INTERVIEW_ASK, (ask) => !receipt || !PROCESS_STEP.test(ask[0]));
+    if (interviewAsk) {
       kind = "interview";
       phrase = interviewAsk[0];
     }
   }
   if (!kind) return null;
 
-  const match = options.applications ? matchApplication(message as MailMessage, options.applications) : null;
+  const match = applications ? matchApplication(message, applications) : null;
   return {
     kind,
     phrase,
     employer: match?.certain || match?.bodyOnly === false ? match.application.employer : guessEmployer(message),
-    applicationId: match && !match.bodyOnly ? match.application.id : undefined,
+    applicationId: match?.certain ? match.application.id : undefined,
     deadlineAt: findDeadline(content, message.date),
   };
 }
 
-/** The sentence around the request, both sides: "we will reach out to schedule an interview ... if your experience fits". */
-function hypotheticalAround(content: string, index: number) {
-  return HYPOTHETICAL.test(content.slice(Math.max(0, index - 150), index + 120));
+function isIgnoredSender(message: Pick<MailMessage, "subject" | "fromName" | "fromAddress">, selfAddress?: string) {
+  const from = message.fromAddress.toLowerCase();
+  if (selfAddress && from === selfAddress.toLowerCase()) return true;
+  return NOISE_SENDER.test(from) || NOISE_SENDER.test(message.fromName) || NOISE_SUBJECT.test(message.subject);
+}
+
+/** The first request that is not hypothetical and passes `accept`. */
+function firstRequest(content: string, pattern: RegExp, accept: (ask: RegExpExecArray) => boolean) {
+  for (const ask of content.matchAll(new RegExp(pattern.source, "gi"))) {
+    if (!hypothetical(content, ask) && accept(ask)) return ask;
+  }
+  return null;
+}
+
+/**
+ * The sentence that holds the request. Plain-text mail is hard-wrapped, so a
+ * single line break does not end a sentence; a blank line does.
+ */
+function sentenceAround(content: string, ask: RegExpExecArray) {
+  const before = content.slice(0, ask.index);
+  const start = Math.max(...[/[.!?]\s/g, /\n\s*\n/g].map((boundary) => {
+    let last = 0;
+    for (const found of before.matchAll(boundary)) last = (found.index ?? 0) + found[0].length;
+    return last;
+  }));
+  const rest = content.slice(ask.index + ask[0].length);
+  const end = rest.search(/[.!?](?:\s|$)|\n\s*\n/);
+  return { lead: content.slice(start, ask.index), sentence: content.slice(start, ask.index + ask[0].length + (end < 0 ? rest.length : end + 1)) };
+}
+
+/** "If you are selected, we will reach out to schedule an interview." */
+function hypothetical(content: string, ask: RegExpExecArray) {
+  const { lead, sentence } = sentenceAround(content, ask);
+  return CONDITION.test(sentence) || FUTURE_LEAD.test(lead);
+}
+
+/**
+ * In an application receipt, an assessment counts when the request comes with
+ * something to act on: a link, a test platform, a deadline, or a "please".
+ * "All applicants complete an online assessment" alone describes the process.
+ */
+function concreteAssessment(content: string, ask: RegExpExecArray, receivedAt: number) {
+  const { sentence } = sentenceAround(content, ask);
+  const around = `${sentence} ${content.slice(ask.index + ask[0].length, ask.index + ask[0].length + 200)}`;
+  return /https?:\/\//i.test(around) || PLEASE_TAKE.test(around) || ASSESSMENT_TOOL.test(around) || findDeadline(around, receivedAt) !== undefined;
+}
+
+type CompletedWork = "assessment" | "interview booked" | "interview held";
+
+/**
+ * What a message reports as already done. A phrase in the subject counts; one
+ * in the body counts unless it is an instruction ("once you have completed the
+ * assessment") or the message also asks for that kind of work.
+ */
+function completedWork(message: Pick<MailMessage, "subject" | "text">): Set<CompletedWork> {
+  const { subject } = message;
+  const body = message.text.slice(0, 1000);
+  const done = new Set<CompletedWork>();
+  // "Thanks for taking the time to complete our assessment. Please complete it within 7 days" asks for it.
+  const requestsTest = ASSESSMENT_ASK.test(subject) || PLEASE_TAKE.test(body);
+  if (reported(subject, ASSESSMENT_DONE) || (reported(body, ASSESSMENT_DONE) && (!requestsTest || NEXT_ASSESSMENT.test(body)))) {
+    done.add("assessment");
+  }
+  if (reported(subject, INTERVIEW_BOOKED) || (reported(body, INTERVIEW_BOOKED) && !INTERVIEW_ASK.test(subject))) done.add("interview booked");
+  if (reported(`${subject}\n${body}`, INTERVIEW_HELD)) done.add("interview held");
+  return done;
+}
+
+function reported(text: string, pattern: RegExp) {
+  for (const found of text.matchAll(pattern)) {
+    if (!PROSPECTIVE_LEAD.test(text.slice(Math.max(0, (found.index ?? 0) - 40), found.index))) return true;
+  }
+  return false;
 }
 
 /** Who the alert is about when no logged application matches. */
@@ -130,11 +249,11 @@ const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4
 
 /** "within 5 days", "in 72 hours", "by December 8", "expires on 12/08/2026". */
 export function findDeadline(content: string, receivedAt: number): number | undefined {
-  const relative = content.match(/\b(?:within|in the next|in)\s+(\d{1,3}|one|two|three|four|five|six|seven|ten|fourteen)\s+(business days|days|hours)\b/i);
+  const relative = content.match(/\b(?:within|in the next|in)\s+(\d{1,3}|one|two|three|four|five|six|seven|ten|fourteen)\s+(business days?|days?|hours?)\b/i);
   if (relative) {
     const amount = Number(relative[1]) || NUMBER_WORDS[relative[1].toLowerCase()];
     const unit = relative[2].toLowerCase();
-    if (amount) return receivedAt + amount * (unit === "hours" ? 3_600_000 : unit === "business days" ? DAY_MS * 1.4 : DAY_MS);
+    if (amount) return unit.startsWith("hour") ? receivedAt + amount * 3_600_000 : addDays(receivedAt, amount, unit.startsWith("business"));
   }
   const lead = String.raw`(?:by|before|due|until|deadline(?: is)?:?|expires?(?: on)?|no later than)\s+(?:\w+day,?\s+)?`;
   const named = content.match(new RegExp(`${lead}(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?`, "i"));
@@ -147,13 +266,39 @@ export function findDeadline(content: string, receivedAt: number): number | unde
   return undefined;
 }
 
-/** End of that day; without a year, the first such date after the message arrived. */
+/**
+ * The same time of day `days` calendar days later, or `days` weekdays later
+ * for business days: Friday 10 AM plus two business days is Tuesday 10 AM.
+ * Local dates, so a daylight-saving change does not shift the hour.
+ */
+function addDays(from: number, days: number, businessDays: boolean) {
+  const date = new Date(from);
+  if (!businessDays) {
+    date.setDate(date.getDate() + days);
+    return date.getTime();
+  }
+  for (let left = days; left > 0; ) {
+    date.setDate(date.getDate() + 1);
+    if (date.getDay() !== 0 && date.getDay() !== 6) left -= 1;
+  }
+  return date.getTime();
+}
+
+/**
+ * End of that day; without a year, the first such date after the message
+ * arrived. A date that is not on the calendar ("February 30") is no deadline,
+ * rather than a guess at the day it would roll over to.
+ */
 function dateNear(year: number | undefined, month: number, day: number, receivedAt: number) {
+  const endOfDay = (inYear: number) => {
+    const date = new Date(inYear, month, day, 23, 59);
+    return date.getFullYear() === inYear && date.getMonth() === month && date.getDate() === day ? date.getTime() : undefined;
+  };
   if (month < 0 || month > 11 || day < 1 || day > 31) return undefined;
-  const received = new Date(receivedAt);
-  let date = new Date(year ?? received.getFullYear(), month, day, 23, 59);
-  if (!year && date.getTime() < receivedAt - DAY_MS) date = new Date(received.getFullYear() + 1, month, day, 23, 59);
-  return Number.isFinite(date.getTime()) ? date.getTime() : undefined;
+  if (year !== undefined) return endOfDay(year);
+  const thisYear = new Date(receivedAt).getFullYear();
+  const deadline = endOfDay(thisYear);
+  return deadline !== undefined && deadline >= receivedAt - DAY_MS ? deadline : endOfDay(thisYear + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -174,9 +319,18 @@ export type MailAlert = {
   link: string | null;
 };
 
+type KnownAlert = Pick<MailAlert, "id" | "kind" | "receivedAt" | "status" | "subject" | "applicationId" | "deadlineAt"> & {
+  key: string;
+};
+
 /**
  * Stores alerts for messages not seen before. Returns the new ones that are
  * recent enough to announce; older ones are kept as history without a toast.
+ *
+ * A completion email closes the one open request it answers: same kind, same
+ * employer, received before it, and not tied to a different application.
+ * When it could answer several, none is closed; a stale alert is cheaper than
+ * a missed one.
  */
 export function recordMailAlerts(
   messages: MailMessage[],
@@ -191,39 +345,45 @@ export function recordMailAlerts(
   );
   const close = database.prepare("UPDATE mail_alerts SET status = 'done', resolved_at = ? WHERE id = ?");
   const extend = database.prepare("UPDATE mail_alerts SET deadline_at = ? WHERE id = ?");
-  // Recent alerts, kept current as this batch adds and closes them: open ones
-  // can be closed by a completion; any of them absorbs a reminder.
-  type Known = { id: number; kind: AlertKind; employer: string; receivedAt: number; status: string; key: string };
-  const known: Known[] = (
+  // Recent open alerts, kept current as this batch adds and closes them: a
+  // completion can close one; a reminder folds into one.
+  const known: KnownAlert[] = (
     database
       .prepare(
-        `SELECT id, kind, employer, received_at AS receivedAt, status FROM mail_alerts
-         WHERE status IN ('open', 'done') AND received_at >= ?`
+        `SELECT id, kind, employer, received_at AS receivedAt, status, subject, application_id AS applicationId, deadline_at AS deadlineAt
+         FROM mail_alerts WHERE status = 'open' AND received_at >= ? ORDER BY received_at`
       )
-      .all(Math.min(now, ...messages.map((message) => message.date)) - 30 * DAY_MS) as Array<Omit<Known, "key">>
-  ).map((row) => ({ ...row, key: normalizeEmployerKey(row.employer) }));
+      .all(Math.min(now, ...messages.map((message) => message.date)) - 30 * DAY_MS) as Array<Omit<KnownAlert, "key"> & { employer: string }>
+  ).map(({ employer, ...row }) => ({ ...row, key: normalizeEmployerKey(employer) }));
   let nextTempId = -1;
 
-  const fresh: Array<DetectedAlert & { subject: string; receivedAt: number }> = [];
+  const announced: Array<{ alert: DetectedAlert & { subject: string; receivedAt: number }; entry: KnownAlert }> = [];
   let found = 0;
   let closed = 0;
+  const processed = new Set<string>();
   database.transaction(() => {
     for (const message of [...messages].sort((a, b) => a.date - b.date)) {
-      if (!message.messageId || seen.get(message.messageId)) continue;
+      if (!message.messageId || processed.has(message.messageId) || seen.get(message.messageId)) continue;
+      processed.add(message.messageId);
+      if (isIgnoredSender(message, options.selfAddress)) continue;
       const sender = (message.fromName || message.fromAddress).slice(0, 200);
 
-      // "Assessment submitted for Acme" closes Acme's open assessment.
-      if (isCompletion(message)) {
+      // "Thanks for taking the Acme coding challenge" closes Acme's open assessment, not its interview.
+      const done = completedWork(message);
+      if (done.size) {
         const about = plainKey(`${message.subject} ${guessEmployer(message)}`);
-        for (const alert of known.filter((entry) => entry.status === "open" && entry.key && about.includes(` ${entry.key} `))) {
-          if (!options.dryRun && alert.id > 0) close.run(now, alert.id);
-          alert.status = "done";
+        const identity = options.applications ? certainApplication(message, options.applications) : undefined;
+        for (const kind of ALERT_KINDS) {
+          if (!(kind === "assessment" ? done.has("assessment") : done.has("interview booked") || done.has("interview held"))) continue;
+          const answered = answeredBy(known, kind, message.date, about, identity);
+          if (!answered) continue;
+          if (!options.dryRun && answered.id > 0) close.run(now, answered.id);
+          answered.status = "done";
           closed += 1;
         }
-        continue;
       }
 
-      const alert = detectMailAlert(message, options);
+      const alert = requestedWork(message, done, options.applications);
       if (!alert) continue;
       const key = normalizeEmployerKey(alert.employer);
       const row = (status: string, resolved: number | null) =>
@@ -235,10 +395,13 @@ export function recordMailAlerts(
             );
 
       // A reminder about an alert already open: keep one alert, with the latest deadline.
-      const earlier = known.find((entry) => entry.kind === alert.kind && entry.key === key && message.date - entry.receivedAt < 21 * DAY_MS);
+      const earlier = remindedOf(known, alert, key, message);
       if (earlier) {
         row("reminder", now);
-        if (alert.deadlineAt && !options.dryRun && earlier.id > 0) extend.run(alert.deadlineAt, earlier.id);
+        if (alert.deadlineAt) {
+          if (!options.dryRun && earlier.id > 0) extend.run(alert.deadlineAt, earlier.id);
+          earlier.deadlineAt = alert.deadlineAt;
+        }
         continue;
       }
 
@@ -247,18 +410,108 @@ export function recordMailAlerts(
       // Still actionable: a stated deadline ahead, or no deadline and new.
       // Otherwise it is history, already handled or missed.
       const actionable = alert.deadlineAt !== undefined ? alert.deadlineAt >= now : recent;
-      const status = actionable ? "open" : "done";
-      const id = row(status, actionable ? null : now);
-      known.push({ id: id || nextTempId--, kind: alert.kind, employer: alert.employer, receivedAt: message.date, status, key });
+      if (!actionable) {
+        row("done", now);
+        continue;
+      }
+      const id = row("open", null);
+      const entry: KnownAlert = {
+        id: id || nextTempId--,
+        kind: alert.kind,
+        receivedAt: message.date,
+        status: "open",
+        key,
+        subject: message.subject,
+        applicationId: alert.applicationId ?? null,
+        deadlineAt: alert.deadlineAt ?? null,
+      };
+      known.push(entry);
       // Only news is announced; an old invite still open is listed, not toasted.
-      if (actionable && recent) fresh.push({ ...alert, subject: message.subject, receivedAt: message.date });
+      if (recent) announced.push({ alert: { ...alert, subject: message.subject, receivedAt: message.date }, entry });
     }
   })();
+  // A request answered later in the same batch is not news.
+  const fresh = announced
+    .filter(({ entry }) => entry.status === "open")
+    .map(({ alert, entry }) => ({ ...alert, deadlineAt: entry.deadlineAt ?? undefined }));
   return { found, closed, fresh };
 }
 
-function isCompletion(message: Pick<MailMessage, "subject" | "text">) {
-  return DONE.test(message.subject) || (DONE.test(message.text.slice(0, 600)) && !ASSESSMENT_ASK.test(message.subject) && !INTERVIEW_ASK.test(message.subject));
+const ALERT_KINDS: readonly AlertKind[] = ["assessment", "interview"];
+
+/** The application a message is surely about, when the match is certain. */
+function certainApplication(message: MailMessage, applications: MailApplication[]) {
+  const match = matchApplication(message, applications);
+  return match?.certain ? match.application.id : undefined;
+}
+
+/** Alerts tied to two different applications are two different requests. */
+function otherApplication(entry: KnownAlert, applicationId: number | undefined) {
+  return entry.applicationId !== null && applicationId !== undefined && entry.applicationId !== applicationId;
+}
+
+/** The open request a completion answers, when exactly one fits. */
+function answeredBy(
+  known: KnownAlert[],
+  kind: AlertKind,
+  completedAt: number,
+  about: string,
+  identity: number | undefined
+): KnownAlert | undefined {
+  let candidates = known.filter(
+    (entry) =>
+      entry.status === "open" &&
+      entry.kind === kind &&
+      // An older completion email, read again by an overlapping check, cannot answer a newer request.
+      entry.receivedAt <= completedAt &&
+      ((entry.key && about.includes(` ${entry.key} `)) || (identity !== undefined && entry.applicationId === identity)) &&
+      !otherApplication(entry, identity)
+  );
+  if (candidates.length > 1 && identity !== undefined) {
+    const same = candidates.filter((entry) => entry.applicationId === identity);
+    if (same.length === 1) candidates = same;
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+/**
+ * The open alert a message reminds you of. The same employer and kind is not
+ * enough: a second round or another role's test is a new request. It takes
+ * reminder wording, or a reply in the same thread, and no sign of a different
+ * application.
+ */
+function remindedOf(
+  known: KnownAlert[],
+  alert: DetectedAlert,
+  key: string,
+  message: MailMessage
+): KnownAlert | undefined {
+  const reminder = REMINDER.test(`${message.subject}\n${message.text.slice(0, 1000)}`);
+  const reply = /^\s*(?:re|aw|sv)\s*:/i.test(message.subject);
+  if (!reminder && !reply) return undefined;
+  const candidates = known.filter(
+    (entry) =>
+      entry.status === "open" &&
+      entry.kind === alert.kind &&
+      (entry.key === key || (alert.applicationId !== undefined && entry.applicationId === alert.applicationId)) &&
+      !otherApplication(entry, alert.applicationId) &&
+      entry.receivedAt <= message.date &&
+      message.date - entry.receivedAt < 21 * DAY_MS
+  );
+  const subject = threadSubject(message.subject);
+  const thread = candidates.filter((entry) => threadSubject(entry.subject) === subject);
+  if (thread.length === 1) return thread[0];
+  // An ambiguous reminder gets its own alert, preserving every existing deadline.
+  return reminder && candidates.length === 1 ? candidates[0] : undefined;
+}
+
+/** "Re: Fwd: Acme interview" and "Acme interview" are one thread. */
+function threadSubject(subject: string) {
+  return subject
+    .replace(/^(?:\s*(?:re|fwd?|aw|sv|reminder)\s*:\s*)+/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 function plainKey(value: string) {

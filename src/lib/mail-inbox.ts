@@ -6,6 +6,7 @@
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { getDb } from "@/lib/db";
 import { htmlToText } from "@/lib/html-text";
+import { localCalendarDate } from "@/lib/local-date";
 import { recordMailAlerts } from "@/lib/mail-alerts";
 import { isUnloggedApplicationMail, recordUnloggedApplications } from "@/lib/mail-unlogged";
 import {
@@ -218,5 +219,5 @@ export async function checkMailForOutcomes(
   const checkpoint = messages.truncated ? Math.max(...messages.map((message) => message.date)) : startedAt;
   // A backlog with no readable message keeps the previous checkpoint.
   if (!options.dryRun && Number.isFinite(checkpoint)) markMailChecked(checkpoint);
-  return { ...report, since: since.toISOString().slice(0, 10), dryRun: !!options.dryRun, alerts, unlogged };
+  return { ...report, since: localCalendarDate(since.getTime()) ?? "", dryRun: !!options.dryRun, alerts, unlogged };
 }
