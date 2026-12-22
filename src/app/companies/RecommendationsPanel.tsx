@@ -20,7 +20,7 @@ import { ROLE_KINDS, ROLE_KIND_LABELS, type RoleKind, type RoleKindCounts } from
 import { EMPLOYER_SIZES, EMPLOYER_SIZE_LABELS, type EmployerSize, type EmployerSizeCounts } from "@/lib/employer-size";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { DISMISS_REASONS, DISMISS_REASON_LABELS, type DismissReason } from "@/lib/dismiss-reasons";
-import { MATCH_AGE_OPTIONS } from "@/lib/posting-dates";
+import { formatPostingDate, MATCH_AGE_OPTIONS } from "@/lib/posting-dates";
 import RoleReader, { LocationAreaFilter, OpenedNote, type ReaderRole, type RoleShortcut } from "./RoleReader";
 import { useUndoableActions } from "./useUndoableActions";
 
@@ -86,7 +86,8 @@ export default function RecommendationsPanel({
       firstSeenAt: recommendation.firstSeenAt ?? recommendation.firstRecommendedAt,
       sourceCount: recommendation.sourceCount,
       rankNotes: recommendation.rankNotes,
-      contactCount: recommendation.contactCount,
+      people: recommendation.people,
+      openingCount: (recommendation.openings?.length ?? 0) + 1,
       recommendation,
     }));
   // Handled roles still in this data are also in the server's count until the
@@ -95,7 +96,10 @@ export default function RecommendationsPanel({
     (recommendation) => hiddenIds.has(recommendation._id) || exitingIds.has(recommendation._id)
   ).length;
   const total = Math.max(0, areaCounts[area] - handledHere);
-  const shown = roles.filter((role) => !exitingIds.has(role.id)).length;
+  const live = roles.filter((role) => !exitingIds.has(role.id));
+  const shown = live.length;
+  // A row can stand for several openings; the count beside it is of openings.
+  const covered = live.reduce((sum, role) => sum + role.openingCount!, 0);
 
   const setStatus = (role: MatchRole, status: "applied" | "dismissed", reason?: DismissReason, channel?: ApplicationChannel) =>
     run(role.id, {
@@ -110,7 +114,7 @@ export default function RecommendationsPanel({
   const markOpened = (role: MatchRole) => setOpenedIds((current) => new Set(current).add(role.id));
 
   // Bulk clears take effect at once; Undo restores exactly the roles cleared.
-  const clear = async (filter: { olderThanDays?: number; employer?: string }, what: string) => {
+  const clear = async (filter: { olderThanDays?: number; employer?: string; monitoredJobIds?: number[] }, what: string) => {
     setIsClearing(true);
     try {
       const { count } = await bulk<{ count: number }>({ action: "preview", ...filter });
@@ -165,8 +169,8 @@ export default function RecommendationsPanel({
       <div className="mb-4">
         <h2 className="text-lg font-semibold tracking-tight">Matches</h2>
         <p className="mt-0.5 text-sm text-muted-foreground">
-          Roles that passed the relevance gate, in the order worth reading: fit, how recent the posting is, and what you
-          have dismissed before.
+          Roles that passed the relevance gate, in the order worth reading: fit, how recent the posting is, who you
+          know there, and what you have dismissed before.
         </p>
         {/* A grid, not flex-wrap: the layout must not depend on how long the count is. */}
         <div className="mt-3 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center lg:grid-cols-[auto_auto_auto_auto_minmax(0,1fr)]">
@@ -204,7 +208,8 @@ export default function RecommendationsPanel({
           </label>
           <div className="flex min-w-0 items-center gap-3 sm:justify-end">
             <p className="truncate text-sm tabular-nums text-muted-foreground">
-              {shown < total ? `Showing the top ${shown} of ${total}` : `${shown} ${shown === 1 ? "role" : "roles"}`}
+              {covered < total ? `Showing the top ${covered} of ${total}` : `${covered} ${covered === 1 ? "role" : "roles"}`}
+              {covered > shown ? ` in ${shown} rows` : ""}
             </p>
             <Button
               variant="outline"
@@ -239,14 +244,27 @@ export default function RecommendationsPanel({
           renderAside={(role) => (
             <div className="space-y-3">
               {openedIds.has(role.id) ? <OpenedNote /> : null}
-              {role.contactCount && role.recommendation.canonicalJobId ? (
+              {role.recommendation.appliedInMail ? (
+                <AppliedInMail application={role.recommendation.appliedInMail} onLogged={onChanged} />
+              ) : role.recommendation.canonicalJobId ? (
                 <p className="rounded-md border px-3 py-2 text-sm">
-                  You have {role.contactCount === 1 ? "a saved contact" : `${role.contactCount} saved contacts`} at{" "}
-                  {role.employer}.{" "}
-                  <a className="font-medium underline underline-offset-2" href={`/prepare/${role.recommendation.canonicalJobId}`}>
-                    Draft a note
+                  {role.people?.length
+                    ? `You know ${role.people.slice(0, 2).join(" and ")} at ${role.employer}.`
+                    : `Nobody saved at ${role.employer} yet. A referral is worth asking for before you apply.`}{" "}
+                  <a
+                    className="font-medium underline underline-offset-2"
+                    href={`/prepare/${role.recommendation.canonicalJobId}#referral`}
+                  >
+                    {role.people?.length ? "Ask for a referral" : "Find someone to ask"}
                   </a>
                 </p>
+              ) : null}
+              {role.recommendation.openings ? (
+                <Openings
+                  role={role.recommendation}
+                  busy={isClearing}
+                  onDismissAll={(monitoredJobIds) => void clear({ monitoredJobIds }, `"${role.title}" at ${role.employer}`)}
+                />
               ) : null}
             </div>
           )}
@@ -323,6 +341,94 @@ export default function RecommendationsPanel({
         />
       )}
     </section>
+  );
+}
+
+/** The employer's other openings with this title, folded into one row. */
+function Openings({
+  role,
+  busy,
+  onDismissAll,
+}: {
+  role: RecommendationSummary;
+  busy: boolean;
+  onDismissAll: (monitoredJobIds: number[]) => void;
+}) {
+  const openings = role.openings ?? [];
+  return (
+    <details className="rounded-md border px-3 py-2 text-sm">
+      <summary className="cursor-pointer">
+        {role.employer ?? role.company} lists {openings.length} more{" "}
+        {openings.length === 1 ? "opening" : "openings"} with this title
+      </summary>
+      <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+        {openings.map((opening) => (
+          <li key={opening.monitoredJobId} className="flex flex-wrap items-baseline gap-x-3">
+            <a href={opening.url} target="_blank" rel="noreferrer" className="text-primary underline-offset-4 hover:underline">
+              {opening.location}
+            </a>
+            {opening.postedAt ? (
+              <span className="text-xs text-muted-foreground">posted {formatPostingDate(opening.postedAt)}</span>
+            ) : null}
+            <a href={`/prepare/${opening.canonicalJobId}`} className="text-xs text-muted-foreground hover:text-foreground">
+              Prepare
+            </a>
+          </li>
+        ))}
+      </ul>
+      <Button
+        size="sm"
+        variant="outline"
+        className="mt-2"
+        disabled={busy}
+        onClick={() => onDismissAll([role.monitoredJobId, ...openings.map((opening) => opening.monitoredJobId)])}
+      >
+        <X className="h-4 w-4" /> Dismiss all {openings.length + 1}
+      </Button>
+    </details>
+  );
+}
+
+/** A receipt in the mailbox says this role was already applied to. */
+function AppliedInMail({
+  application,
+  onLogged,
+}: {
+  application: NonNullable<RecommendationSummary["appliedInMail"]>;
+  onLogged: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const day = (time: number) => new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const log = async (applicationChannel?: ApplicationChannel) => {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/mail-applications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "log", ids: [application.suggestionId], applicationChannel }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { failed?: Array<{ error: string }>; error?: string };
+      if (!response.ok || data.failed?.length) throw new Error(data.error ?? data.failed?.[0].error ?? "Could not log it");
+      toast.success("Application logged");
+      await onLogged();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not log it");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-pending/40 px-3 py-2 text-sm">
+      <span>
+        Your email shows you applied to this role
+        {application.appliedAt ? ` on ${day(application.appliedAt)}` : ""}
+        {application.rejectedAt ? ` and were rejected on ${day(application.rejectedAt)}` : ""}. It was never logged.
+      </span>
+      <MarkAppliedMenu label="Log it" disabled={busy} onApply={(channel) => void log(channel)} onUnsure={() => void log()} />
+      <a href="/applications#unlogged" className="font-medium underline underline-offset-2">
+        Review it
+      </a>
+    </div>
   );
 }
 

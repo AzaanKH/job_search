@@ -40,6 +40,28 @@ export default function HealthPage() {
         ))}
       </section>
 
+      {health.workdayPauses.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Workday pauses</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Workday refused requests from these server groups, so their boards wait and stored roles may be out of date.
+              Boards on other groups still sync.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <ul className="space-y-1 text-sm">
+              {health.workdayPauses.map((pause) => (
+                <li key={pause.pod}>
+                  <span className="font-medium">{pause.pod}</span> until {formatTimestamp(pause.until)}: {pause.response},{" "}
+                  {pause.refusals === 1 ? "first refusal" : `${pause.refusals} refusals in a row`}
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <Card>
         <CardHeader><CardTitle>Company freshness</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
@@ -55,7 +77,7 @@ export default function HealthPage() {
                   <TableCell>{formatTimestamp(company.nextDueAt)}</TableCell>
                   <TableCell>
                     <div className="flex max-w-md flex-col gap-1">
-                      <Badge className="w-fit" variant={company.lastStatus === "success" ? "secondary" : company.lastStatus ? "destructive" : "outline"}>{company.lastStatus ?? "never run"}</Badge>
+                      <Badge className="w-fit" variant={company.lastStatus === "success" ? "secondary" : company.lastStatus && company.lastStatus !== "rate_limited" ? "destructive" : "outline"}>{company.lastStatus === "rate_limited" ? "rate limited" : company.lastStatus ?? "never run"}</Badge>
                       {company.lastError ? <span className="text-xs text-destructive">{company.lastError}</span> : null}
                       {company.consecutiveFailures > 1 ? (
                         <span className="text-xs text-muted-foreground">

@@ -5,7 +5,8 @@
 // user says so.
 
 import type Database from "better-sqlite3";
-import { logApplication, recordApplicationEvent } from "@/lib/applications";
+import type { ApplicationChannel } from "@/lib/application-channels";
+import { fillMissingChannels, logApplication, recordApplicationEvent } from "@/lib/applications";
 import { getDb } from "@/lib/db";
 import { normalizeEmployerKey, normalizeTitleKey } from "@/lib/job-identity";
 import { getCompanyForSync, storeCompanyJobs, upsertCompany } from "@/lib/job-store";
@@ -403,9 +404,14 @@ const STAND_IN_SOURCE_KEY = "email-applications";
 /**
  * Logs the application: on the stored posting when there is one, otherwise on
  * a stand-in posting under a paused "Applications found in email" source, so
- * it never appears among matches. A rejection is recorded with its date.
+ * it never appears among matches. A rejection is recorded with its date, and
+ * how you applied when you say so; mail does not show it.
  */
-export function logUnloggedApplication(id: number, database: Database.Database = getDb()) {
+export function logUnloggedApplication(
+  id: number,
+  { applicationChannel }: { applicationChannel?: ApplicationChannel } = {},
+  database: Database.Database = getDb()
+) {
   const row = database.prepare("SELECT * FROM mail_application_suggestions WHERE id = ?").get(id) as Row | undefined;
   if (!row || row.status !== "pending") throw new Error("Suggestion not found");
   const submittedAt = row.applied_at ?? row.rejected_at ?? Date.now();
@@ -414,7 +420,8 @@ export function logUnloggedApplication(id: number, database: Database.Database =
   const existing = database.prepare("SELECT id FROM applications WHERE canonical_job_id = ?").get(canonicalJobId) as
     | { id: number }
     | undefined;
-  const applicationId = existing?.id ?? logApplication(canonicalJobId, { submittedAt }, database).id;
+  const applicationId = existing?.id ?? logApplication(canonicalJobId, { submittedAt, applicationChannel }, database).id;
+  if (existing && applicationChannel) fillMissingChannels([applicationId], applicationChannel, database);
   if (row.rejected_at) {
     recordApplicationEvent(
       applicationId,

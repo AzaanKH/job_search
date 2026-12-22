@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 describe("Workday board sync", () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
-    (await import("./workday-lane")).clearWorkdayCooldown();
+    (await import("./workday-lane")).clearWorkdayCooldowns();
   });
 
   it("reads every page although later pages report total 0, and names itself", async () => {
@@ -84,7 +84,7 @@ describe("Workday board sync", () => {
     expect(result.closed).toBe(0);
   }, 30_000);
 
-  it("sends one Workday request at a time and stops everything after a rate limit", async () => {
+  it("sends one Workday request at a time and pauses only the server group that refused", async () => {
     const lane = await import("./workday-lane");
     let inFlight = 0;
     let maxInFlight = 0;
@@ -107,10 +107,40 @@ describe("Workday board sync", () => {
 
     await expect(lane.workdayFetch("https://acme.wd5.myworkdayjobs.com/limited")).rejects.toBeInstanceOf(lane.WorkdayCoolingDown);
     const before = calls;
-    await expect(lane.workdayFetch("https://other.wd1.myworkdayjobs.com/b")).rejects.toBeInstanceOf(lane.WorkdayCoolingDown);
-    // The cooldown is stored: no request was sent, to this tenant or any other.
+    await expect(lane.workdayFetch("https://other.wd5.myworkdayjobs.com/b")).rejects.toBeInstanceOf(lane.WorkdayCoolingDown);
+    // The pause is stored: no request was sent, to this tenant or any other on wd5.
     expect(calls).toBe(before);
-    expect(lane.workdayCooldownUntil()).toBeGreaterThan(Date.now() + lane.WORKDAY_COOLDOWN_MS - 60_000);
+    expect((await lane.workdayFetch("https://other.wd1.myworkdayjobs.com/b")).ok).toBe(true);
+    expect(lane.listWorkdayCooldowns()).toMatchObject([{ pod: "wd5", refusals: 1, response: "HTTP 429" }]);
+    expect(lane.workdayCooldown("https://acme.wd5.myworkdayjobs.com/a")?.until).toBeGreaterThan(
+      Date.now() + lane.WORKDAY_COOLDOWN_MS - 60_000
+    );
+  });
+
+  it("doubles the pause for refusals in a row, honors a longer Retry-After, and starts over after an answer", async () => {
+    const lane = await import("./workday-lane");
+    const { getDb } = await import("./db");
+    const url = "https://acme.wd12.myworkdayjobs.com/a";
+    const respond = (response: () => Response) => vi.stubGlobal("fetch", vi.fn(async () => response()));
+    // Lets the pause lapse while keeping the count of refusals.
+    const lapse = () =>
+      getDb()
+        .prepare("UPDATE app_metadata SET value = json_set(value, '$.until', 0) WHERE key = 'workday:cooldown:wd12'")
+        .run();
+    const refuse = async (headers?: Record<string, string>) => {
+      respond(() => new Response("slow down", { status: 429, headers }));
+      await expect(lane.workdayFetch(url)).rejects.toBeInstanceOf(lane.WorkdayCoolingDown);
+      const cooldown = lane.workdayCooldown(url)!;
+      lapse();
+      return Math.round((cooldown.until - Date.now()) / 3_600_000);
+    };
+
+    expect(await refuse()).toBe(2);
+    expect(await refuse()).toBe(4);
+    expect(await refuse({ "Retry-After": String(30 * 3600) })).toBe(30);
+    respond(() => Response.json({ ok: true }));
+    await lane.workdayFetch(url);
+    expect(await refuse()).toBe(2);
   });
 
   it("skips Workday boards during a cooldown without recording a failure, and takes five per run", async () => {
@@ -143,10 +173,12 @@ describe("Workday board sync", () => {
     const result = await sync.syncDueCompanies({ limit: 250 });
     const tidewater = result.results.filter((entry) => entry.company.startsWith("Tidewater"));
     expect(tidewater.length).toBeLessThanOrEqual(sync.WORKDAY_BOARDS_PER_RUN);
-    // The first board was challenged and failed; the ones after it were deferred, not run.
+    // The first board was refused, which is not its failure; the ones after it were deferred, not run.
     expect(tenants.size).toBe(1);
     expect(runs()).toBe(1);
-    expect(tidewater.slice(1).every((entry) => !entry.ok && entry.deferred && /paused until/.test(entry.error))).toBe(true);
+    const refused = store.getSyncHealth().companies.find((entry) => entry.company === "Tidewater 0");
+    expect(refused).toMatchObject({ lastStatus: "rate_limited", consecutiveFailures: 0 });
+    expect(tidewater.every((entry) => !entry.ok && entry.deferred && /paused until/.test(entry.error))).toBe(true);
     // A manual sync during the cooldown is refused without recording a failed run.
     await expect(sync.syncCompany(ids[6])).rejects.toThrow(/paused until/);
     expect(runs()).toBe(1);

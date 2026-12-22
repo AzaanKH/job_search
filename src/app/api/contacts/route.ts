@@ -1,6 +1,7 @@
 import { jsonError, parseId, readJson } from "@/lib/api";
 import { addUserContact, listContacts, type ContactRelevance } from "@/lib/contacts";
 import { getOutreachForJob } from "@/lib/outreach";
+import { approvedSchools, peopleSearches } from "@/lib/targets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,7 +11,10 @@ export async function GET(request: Request) {
   try {
     const params = new URL(request.url).searchParams;
     const canonicalJobId = params.get("canonicalJobId");
-    if (canonicalJobId) return Response.json(getOutreachForJob(parseId(canonicalJobId)));
+    if (canonicalJobId) {
+      const outreach = getOutreachForJob(parseId(canonicalJobId));
+      return Response.json({ ...outreach, peopleSearches: peopleSearches(outreach.job.employer, approvedSchools()) });
+    }
     return Response.json({
       contacts: listContacts({
         employer: params.get("employer") ?? undefined,

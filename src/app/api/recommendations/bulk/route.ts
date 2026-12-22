@@ -30,6 +30,13 @@ function parseFilter(body: Record<string, unknown>): BulkDismissFilter {
     if (!Number.isFinite(days) || days < 1) throw new Error("olderThanDays must be a positive number");
     filter.olderThanDays = days;
   }
+  if (body.monitoredJobIds !== undefined) {
+    const ids = Array.isArray(body.monitoredJobIds) ? body.monitoredJobIds.map(Number) : [];
+    if (ids.length === 0 || ids.length > 1000 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+      throw new Error("monitoredJobIds must list 1 to 1000 roles");
+    }
+    filter.monitoredJobIds = ids;
+  }
   if (typeof body.employer === "string" && body.employer.trim()) filter.employer = body.employer;
   return filter;
 }

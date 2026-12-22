@@ -16,6 +16,10 @@ export type RankInput = {
   eligibilityStatus?: string | null;
   postedAt?: string | null;
   firstSeenAt?: number | null;
+  /** Names of people saved at this employer who could be asked for a referral. */
+  people?: string[];
+  /** Your email has a receipt for this role, but it was never logged. */
+  appliedInMail?: boolean;
 };
 
 export type MatchRankComponents = {
@@ -25,6 +29,8 @@ export type MatchRankComponents = {
   eligibility: number;
   stack: number;
   learned: number;
+  referral: number;
+  appliedInMail: number;
 };
 
 export type MatchRank = {
@@ -54,6 +60,9 @@ export const EMPTY_PREFERENCES: TriagePreferences = {
 
 const DAY_MS = 86_400_000;
 const FRESH_DAYS = 30;
+/** Past FRESH_DAYS a posting keeps losing rank until this age. */
+const OLD_DAYS = 90;
+const OLD_PENALTY = 15;
 /** A word must weigh this much in dismissed titles before it counts. */
 const TITLE_WORD_THRESHOLD = 3;
 const COOL_EMPLOYER_THRESHOLD = 3;
@@ -81,7 +90,10 @@ export function rankMatch(input: RankInput, preferences: TriagePreferences, now 
   const posted = input.postedAt ? Date.parse(input.postedAt) : Number.NaN;
   const seen = Number.isFinite(posted) ? posted : (input.firstSeenAt ?? Number.NaN);
   const ageDays = Number.isFinite(seen) ? Math.max(0, (now - seen) / DAY_MS) : FRESH_DAYS;
-  const freshness = Math.round(20 * Math.max(0, 1 - ageDays / FRESH_DAYS));
+  const freshness =
+    ageDays <= FRESH_DAYS
+      ? Math.round(20 * (1 - ageDays / FRESH_DAYS))
+      : -Math.round(OLD_PENALTY * Math.min(1, (ageDays - FRESH_DAYS) / (OLD_DAYS - FRESH_DAYS)));
 
   const careerLevel =
     input.scoreReasons.includes("Internship role") || input.scoreReasons.includes("Early-career level") ? 12 : 0;
@@ -109,26 +121,36 @@ export function rankMatch(input: RankInput, preferences: TriagePreferences, now 
     notes.push(`Like roles you dismissed: ${disliked.slice(0, 3).map((word) => `"${word}"`).join(", ")} in the title`);
   }
 
-  const components = { fit, freshness, careerLevel, eligibility, stack, learned };
-  return { rank: fit + freshness + careerLevel + eligibility + stack + learned, components, notes };
+  let referral = 0;
+  if (input.people?.length) {
+    referral = 6;
+    notes.push(`You could ask ${input.people.slice(0, 2).join(" or ")} for a referral`);
+  }
+  // Below everything else, but still listed: the receipt may be for another opening.
+  const appliedInMail = input.appliedInMail ? -60 : 0;
+
+  const components = { fit, freshness, careerLevel, eligibility, stack, learned, referral, appliedInMail };
+  return { rank: Object.values(components).reduce((sum, part) => sum + part, 0), components, notes };
 }
 
 /** Reads what past dismissals and applications say about the user's taste. */
 export function loadTriagePreferences(database: Database.Database = getDb()): TriagePreferences {
   const handled = database
     .prepare(
-      `SELECT c.employer_key, c.title, c.user_state, d.reason
+      `SELECT c.employer_key, c.title, c.title_key, c.user_state, d.reason
        FROM canonical_jobs c
        LEFT JOIN job_dismissals d ON d.canonical_job_id = c.id
        WHERE c.merged_into_id IS NULL AND c.user_state IN ('dismissed', 'applied')`
     )
-    .all() as Array<{ employer_key: string | null; title: string; user_state: "dismissed" | "applied"; reason: string | null }>;
+    .all() as Array<{ employer_key: string | null; title: string; title_key: string; user_state: "dismissed" | "applied"; reason: string | null }>;
 
   const declinedEmployers = new Set<string>();
   const dismissedAt = new Map<string, number>();
   const appliedEmployers = new Set<string>();
   const wordWeight = new Map<string, number>();
   const appliedWords = new Set<string>();
+  // One employer listing a role many times is one judgement, not many.
+  const counted = new Set<string>();
 
   for (const row of handled) {
     const employer = row.employer_key ?? "";
@@ -141,6 +163,9 @@ export function loadTriagePreferences(database: Database.Database = getDb()): Tr
       if (employer) declinedEmployers.add(employer);
       continue;
     }
+    const listing = `${employer}\n${row.title_key}\n${row.reason ?? ""}`;
+    if (counted.has(listing)) continue;
+    counted.add(listing);
     if (employer) dismissedAt.set(employer, (dismissedAt.get(employer) ?? 0) + 1);
     // A location complaint says nothing about the kind of role.
     if (row.reason === "location") continue;

@@ -1,5 +1,5 @@
 export { htmlToText } from "@/lib/html-text";
-import { WorkdayCoolingDown, workdayCooldownUntil, workdayFetch } from "@/lib/workday-lane";
+import { WorkdayCoolingDown, workdayCooldown, workdayFetch } from "@/lib/workday-lane";
 import { detectBigEmployer, fetchBigEmployerJobs } from "@/lib/big-employer-boards";
 import { htmlToText } from "@/lib/html-text";
 import {
@@ -382,8 +382,8 @@ export async function syncCompany(
 
   if (!company) throw new Error("Company not found");
   if (!company.active) throw new Error("Company is paused");
-  // No sync run during a Workday cooldown, so the board's failure count stays as it was.
-  const cooling = company.atsType === "workday" ? workdayCooldownUntil() : null;
+  // No sync run while the board's Workday server group is paused.
+  const cooling = coolingDown(company);
   if (cooling) throw new WorkdayCoolingDown(cooling);
 
   return syncOneCompany(company, options);
@@ -399,18 +399,20 @@ export async function syncActiveCompanies(
 export async function syncDueCompanies(
   options: FetchOptions & { limit?: number } = {}
 ): Promise<SyncAllResult> {
-  // At most WORKDAY_BOARDS_PER_RUN Workday boards (they share one rate limit);
-  // the rest go next run, so they spread across the hours. During a cooldown
-  // they would only be deferred: leave their slots to other boards.
-  const workdayLimit = workdayCooldownUntil() ? 0 : WORKDAY_BOARDS_PER_RUN;
-  const companies = listDueSupportedCompanies(Date.now(), options.limit ?? 50, { workdayLimit });
+  // At most WORKDAY_BOARDS_PER_RUN Workday boards, so they spread across the
+  // hours. Boards on a paused server group would only be deferred: leave
+  // their slots to other boards.
+  const companies = listDueSupportedCompanies(Date.now(), options.limit ?? 50, {
+    workdayLimit: WORKDAY_BOARDS_PER_RUN,
+    skip: (company) => coolingDown(company) !== null,
+  });
   return { checkedCompanies: companies.length, results: await syncBoards(companies, options) };
 }
 
 /**
  * Four boards at a time, except Workday boards, which go one after another
- * beside the others: they share one rate limit, and a board started in
- * parallel would fail the moment another one tripped it.
+ * beside the others: boards on one server group share its rate limit, and one
+ * started in parallel would be refused the moment another tripped it.
  */
 async function syncBoards(companies: MonitoredCompany[], options: FetchOptions) {
   const syncOrReport = async (company: MonitoredCompany) => {
@@ -423,6 +425,8 @@ async function syncBoards(companies: MonitoredCompany[], options: FetchOptions) 
         ok: false as const,
         company: company.company,
         error: error instanceof Error ? error.message : `Unable to sync ${company.atsType} board`,
+        // Being told to slow down says nothing about the board itself.
+        ...(error instanceof WorkdayCoolingDown ? { deferred: true as const } : {}),
       };
     }
   };
@@ -433,17 +437,20 @@ async function syncBoards(companies: MonitoredCompany[], options: FetchOptions) 
   return [...others, ...workday];
 }
 
+function coolingDown(company: MonitoredCompany) {
+  return company.atsType === "workday" ? workdayCooldown(company.careersUrl) : null;
+}
+
 /**
- * A Workday board is skipped, not failed, while Workday is cooling down: no
+ * A Workday board is skipped, not failed, while its server group is paused: no
  * sync run is recorded, so its failure count and schedule stay as they were.
- * Checked just before each board, so a cooldown that starts mid-run applies
- * to the Workday boards still waiting.
+ * Checked just before each board, so a pause that starts mid-run applies to
+ * the boards still waiting on that group, and only to them.
  */
 function deferWhileWorkdayCools(company: MonitoredCompany) {
-  if (company.atsType !== "workday") return null;
-  const until = workdayCooldownUntil();
-  if (!until) return null;
-  return { ok: false as const, company: company.company, error: new WorkdayCoolingDown(until).message, deferred: true as const };
+  const cooling = coolingDown(company);
+  if (!cooling) return null;
+  return { ok: false as const, company: company.company, error: new WorkdayCoolingDown(cooling).message, deferred: true as const };
 }
 
 async function syncOneCompany(company: MonitoredCompany, options: FetchOptions) {
@@ -463,7 +470,7 @@ async function syncOneCompany(company: MonitoredCompany, options: FetchOptions) 
     finishSyncRun(
       run.id,
       run.startedAt,
-      message.startsWith("Sync anomaly:") ? "anomaly" : "failed",
+      error instanceof WorkdayCoolingDown ? "rate_limited" : message.startsWith("Sync anomaly:") ? "anomaly" : "failed",
       undefined,
       message
     );

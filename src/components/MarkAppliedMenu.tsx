@@ -12,6 +12,7 @@ import { APPLICATION_CHANNEL_LABELS, APPLICATION_CHANNELS, type ApplicationChann
  */
 export function MarkAppliedMenu({
   onApply,
+  onUnsure,
   disabled,
   variant = "outline",
   label = "Mark applied",
@@ -20,6 +21,8 @@ export function MarkAppliedMenu({
   onOpenChange,
 }: {
   onApply: (channel: ApplicationChannel) => void;
+  /** Offers "Not sure", which leaves the channel unrecorded. */
+  onUnsure?: () => void;
   disabled?: boolean;
   variant?: "default" | "outline";
   label?: string;
@@ -43,6 +46,7 @@ export function MarkAppliedMenu({
             {APPLICATION_CHANNEL_LABELS[channel]}
           </DropdownMenuItem>
         ))}
+        {onUnsure ? <DropdownMenuItem onSelect={onUnsure}>Not sure</DropdownMenuItem> : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

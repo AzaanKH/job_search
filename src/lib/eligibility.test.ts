@@ -145,6 +145,43 @@ describe("hard eligibility", () => {
     expect(byRule).toMatchObject({ citizenship: "eligible", clearance: "ineligible", sponsorship: "eligible" });
   });
 
+  describe("security clearance", () => {
+    const clearance = (title: string, description: string, profile = student) =>
+      evaluateEligibility({ title, description, locations: ["Reston, VA"] }, profile).findings.find(
+        (finding) => finding.rule === "clearance"
+      )?.status;
+
+    it.each([
+      ["Software Engineer - CTJ - Poly", "Failure to maintain or obtain the appropriate clearance may result in termination."],
+      ["Software Engineer (TS/SCI with Polygraph Clearance)", "Build APIs."],
+      ["Software Engineer", "Active Top Secret (TS/SCI) clearance with polygraph is required."],
+      ["Software Engineer", "Must be a US Citizen with current DoD Secret Clearance"],
+      ["Software Engineer", "Candidates will not be considered who do not hold at least a secret clearance."],
+      ["Software Engineer", "Candidates must have an active TS/SCI and be willing to upgrade to TS/SCI with polygraph."],
+    ])("rules out a clearance that must already be held: %s / %s", (title, description) => {
+      expect(clearance(title, description)).toBe("ineligible");
+    });
+
+    it.each([
+      ["Software Engineer", "Ability to obtain and maintain a Top Secret clearance."],
+      ["Software Engineer", "Active Top Secret clearance, or the ability to obtain one."],
+      ["Software Engineer - Top Secret Clearance", "This position requires successfully obtaining and maintaining a Top Secret Security Clearance as a condition of employment."],
+      ["Software Engineer", "An active clearance is not required at the time of hire, and we will sponsor the process."],
+    ])("keeps a clearance that can be obtained later: %s / %s", (title, description) => {
+      expect(clearance(title, description)).toBe("eligible");
+    });
+
+    it("leaves a level named without saying which unconfirmed", () => {
+      expect(clearance("Software Engineer", "Requirements:\n- TS Clearance with polygraph")).toBe("unknown");
+      expect(clearance("Software Engineer", "Active Secret clearance, with ability to obtain TS/SCI")).toBe("unknown");
+    });
+
+    it("ignores preferences and legal notices", () => {
+      expect(clearance("Software Engineer", "Active Secret clearance preferred.")).toBeUndefined();
+      expect(clearance("Software Engineer", "See your rights under the Employee Polygraph Protection Act.")).toBeUndefined();
+    });
+  });
+
   it("uses Simplify degree hints for internships", () => {
     const result = evaluateEligibility(
       {

@@ -333,7 +333,15 @@ export function composeOutreachDraft(input: {
         ? "since the role is on your team"
         : contact.relevance === "recruiting_inbox"
           ? "to make sure my application reaches the right person"
-          : "in case you can point me to the right person";
+          : "since you work there";
+
+  // Colleagues can refer; people who run the hiring are asked about the role.
+  const canRefer = contact.relevance === "team_member" || contact.relevance === "other";
+  const ask = !canRefer
+    ? "Would you be open to a short conversation about the role, or could you point me to the right person on the hiring team?"
+    : applied
+      ? "Would you be open to putting in a word with the hiring team? If not, a pointer to the right person would still help."
+      : "Would you be open to referring me? If not, a pointer to the right person on the hiring team would still help.";
 
   const lines: string[] = [greeting, ""];
   if (purpose === "initial") {
@@ -349,7 +357,7 @@ export function composeOutreachDraft(input: {
   lines.push(
     "",
     purpose === "initial"
-      ? "Would you be open to a short conversation about the role, or could you point me to the right person on the hiring team?"
+      ? ask
       : "I'm still very interested and happy to share anything else that would help.",
     "",
     "Thanks,",

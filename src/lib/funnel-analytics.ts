@@ -106,7 +106,7 @@ export function progressOf(application: Pick<ApplicationRecord, "submittedAt" | 
 export function buildFunnel(
   applications: ApplicationRecord[],
   dimension: FunnelDimension,
-  options: { now?: number; variantNames?: Map<string, string> } = {}
+  options: { now?: number } = {}
 ): Pick<FunnelReport, "overall" | "groups"> {
   const now = options.now ?? Date.now();
   const progress = applications.map((application) => ({ application, progress: progressOf(application, now) }));
@@ -142,7 +142,7 @@ export function buildFunnel(
   return {
     overall: summarize("all", "All applications", progress),
     groups: [...groups.entries()]
-      .map(([key, entries]) => summarize(key, labelFor(key, dimension, options.variantNames), entries))
+      .map(([key, entries]) => summarize(key, labelFor(key, dimension), entries))
       .sort((a, b) => b.submitted - a.submitted || a.label.localeCompare(b.label)),
   };
 }
@@ -154,13 +154,7 @@ export function getFunnelReport(
   const dimension = options.dimension ?? "source";
   const now = options.now ?? Date.now();
   const applications = listApplications({ since: options.since }, database);
-  const variantNames = new Map(
-    (database.prepare("SELECT id, name FROM resume_variants").all() as Array<{ id: number; name: string }>).map((row) => [
-      `variant:${row.id}`,
-      `#${row.id} ${row.name}`,
-    ])
-  );
-  const { overall, groups } = buildFunnel(applications, dimension, { now, variantNames });
+  const { overall, groups } = buildFunnel(applications, dimension, { now });
   const notes: string[] = [];
   if (overall.open) {
     notes.push(
@@ -187,7 +181,7 @@ const UNRECORDED = "__unrecorded__";
 const DIMENSION_NOUN: Record<FunnelDimension, string> = {
   source: "discovery source",
   role_type: "role type",
-  variant: "resume variant",
+  variant: "tailored resume",
   channel: "application channel",
   outreach: "outreach",
 };
@@ -199,7 +193,8 @@ function groupKey(application: ApplicationRecord, dimension: FunnelDimension) {
     case "role_type":
       return application.roleCategory ?? UNRECORDED;
     case "variant":
-      return application.resumeVariantId ?? UNRECORDED;
+      // A variant belongs to one job, so compare tailoring with not tailoring.
+      return application.resumeVariantId ? "tailored" : UNRECORDED;
     case "channel":
       return application.applicationChannel ?? UNRECORDED;
     case "outreach":
@@ -207,9 +202,9 @@ function groupKey(application: ApplicationRecord, dimension: FunnelDimension) {
   }
 }
 
-function labelFor(key: string, dimension: FunnelDimension, variantNames?: Map<string, string>) {
+function labelFor(key: string, dimension: FunnelDimension) {
+  if (dimension === "variant") return key === UNRECORDED ? "No tailored resume recorded" : "Tailored resume";
   if (key === UNRECORDED) return "Not recorded";
-  if (dimension === "variant") return variantNames?.get(key) ?? key;
   if (dimension === "outreach") return key === "contacted" ? "Reached out to a contact" : "No outreach";
   if (dimension === "channel") return applicationChannelLabel(key);
   return key.replace(/_/g, " ");

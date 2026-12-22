@@ -4,6 +4,7 @@
 import type Database from "better-sqlite3";
 import type { CandidateProfile, StoredCandidateProfile } from "@/lib/candidate-profile";
 import { evaluateEligibility, type EligibilityPosting } from "@/lib/eligibility";
+import { RECOMMENDATION_SCORE_THRESHOLD } from "@/lib/job-scoring";
 
 export type SourceEvaluation = {
   eligibilityStatus: "eligible" | "ineligible" | "unknown";
@@ -51,7 +52,7 @@ type EvaluationRow = {
 export function reevaluateStoredJobs(
   database: Database.Database,
   profile: StoredCandidateProfile,
-  options: { onlyStale?: boolean; includeClosed?: boolean } = {}
+  options: { onlyStale?: boolean; includeClosed?: boolean; mentioning?: RegExp } = {}
 ) {
   const rows = database
     .prepare(
@@ -71,6 +72,7 @@ export function reevaluateStoredJobs(
   );
   const touched = new Set<number>();
   for (const row of rows) {
+    if (options.mentioning && !options.mentioning.test(`${row.title}\n${row.description ?? row.description_snippet ?? ""}`)) continue;
     const evaluation = evaluateSourceJob(postingFromRow(row), profile);
     update.run(
       evaluation.eligibilityStatus,
@@ -83,6 +85,55 @@ export function reevaluateStoredJobs(
     touched.add(row.id);
   }
   return touched;
+}
+
+/**
+ * Re-applies relevance (score, targeting, eligibility) to recommendations.
+ * This never closes anything: closure is a separate availability signal.
+ */
+export function refreshRecommendationRelevance(
+  database: Database.Database,
+  canonicalJobIds: number[],
+  profile: CandidateProfile,
+  now: number
+) {
+  let staled = 0;
+  let reactivated = 0;
+  const select = database.prepare(
+    `SELECT r.id, r.status, r.score, j.excluded_reason, j.role_type, c.eligibility_status, c.availability
+     FROM job_recommendations r
+     INNER JOIN monitored_jobs j ON j.id = r.monitored_job_id
+     INNER JOIN canonical_jobs c ON c.id = r.canonical_job_id
+     WHERE r.canonical_job_id = ?`
+  );
+  const update = database.prepare("UPDATE job_recommendations SET status = ?, updated_at = ? WHERE id = ?");
+  for (const canonicalJobId of canonicalJobIds) {
+    const rec = select.get(canonicalJobId) as
+      | {
+          id: number;
+          status: string;
+          score: number;
+          excluded_reason: string | null;
+          role_type: string | null;
+          eligibility_status: string;
+          availability: string;
+        }
+      | undefined;
+    if (!rec) continue;
+    const qualifies =
+      !rec.excluded_reason &&
+      rec.score >= RECOMMENDATION_SCORE_THRESHOLD &&
+      rec.eligibility_status !== "ineligible" &&
+      isTargetedRoleType(rec.role_type, profile);
+    if (rec.status === "active" && !qualifies) {
+      update.run("stale", now, rec.id);
+      staled += 1;
+    } else if (rec.status === "stale" && qualifies && rec.availability !== "closed") {
+      update.run("active", now, rec.id);
+      reactivated += 1;
+    }
+  }
+  return { staled, reactivated };
 }
 
 export function postingFromRow(row: Omit<EvaluationRow, "id">): EligibilityPosting {

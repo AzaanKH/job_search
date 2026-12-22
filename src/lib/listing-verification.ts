@@ -6,7 +6,7 @@
 // ones (timeouts, 5xx, unknown pages) are recorded but never close anything.
 
 import { getDb } from "@/lib/db";
-import { isWorkdayUrl, WorkdayCoolingDown, workdayCooldownUntil, workdayFetch } from "@/lib/workday-lane";
+import { isWorkdayUrl, listWorkdayCooldowns, WorkdayCoolingDown, workdayCooldown, workdayFetch, workdayPod } from "@/lib/workday-lane";
 import { extractJsonLdJobPostings, htmlToText } from "@/lib/job-board-sync";
 import {
   applyEnrichedDescription,
@@ -164,7 +164,7 @@ export function workdayPostingApiUrl(rawUrl: string): string | null {
 }
 
 async function checkWorkdayListing(url: string, apiUrl: string): Promise<ListingCheck> {
-  const cooling = workdayCooldownUntil();
+  const cooling = workdayCooldown(url);
   if (cooling) return { result: "inconclusive", evidence: new WorkdayCoolingDown(cooling).message, deferred: true };
   try {
     const response = await workdayFetch(apiUrl);
@@ -242,10 +242,11 @@ async function fetchAtsDescription(apiUrl: string, fetchImpl: typeof fetch) {
  * Processes due enrichment rows. Each fetch also verifies the listing, so a
  * closed posting found during enrichment is closed with evidence.
  */
-/** Lets SQL pick rows with the same hostname test the Workday lane uses. */
-function registerIsWorkdayUrl(database: ReturnType<typeof getDb>) {
-  database.function("is_workday_url", { deterministic: true }, (url: unknown) =>
-    typeof url === "string" && isWorkdayUrl(url) ? 1 : 0
+/** Lets SQL leave out postings whose Workday server group is paused right now. */
+function registerWorkdayPaused(database: ReturnType<typeof getDb>) {
+  const paused = new Set(listWorkdayCooldowns().map((cooldown) => cooldown.pod));
+  database.function("workday_paused", (url: unknown) =>
+    paused.size > 0 && typeof url === "string" && paused.has(workdayPod(url) ?? "") ? 1 : 0
   );
 }
 
@@ -254,9 +255,8 @@ export async function runDescriptionEnrichment(
 ) {
   const database = getDb();
   const now = Date.now();
-  // During a Workday cooldown its postings would only be deferred: leave their slots to other sites.
-  const skipWorkday = workdayCooldownUntil(now) ? 1 : 0;
-  registerIsWorkdayUrl(database);
+  // Postings on a paused Workday server group would only be deferred: leave their slots to other sites.
+  registerWorkdayPaused(database);
   const rows = database
     .prepare(
       `SELECT q.id, q.monitored_job_id, q.url, q.attempts
@@ -265,12 +265,12 @@ export async function runDescriptionEnrichment(
        LEFT JOIN canonical_jobs c ON c.id = j.canonical_job_id
        WHERE q.status = 'pending' AND q.next_attempt_at <= ? AND j.closed_at IS NULL
          AND j.excluded_reason IS NULL
-         AND (? = 0 OR is_workday_url(q.url) = 0)
+         AND workday_paused(q.url) = 0
        ORDER BY CASE c.eligibility_status WHEN 'ineligible' THEN 1 ELSE 0 END,
                 j.score DESC, q.id
        LIMIT ?`
     )
-    .all(now, skipWorkday, Math.max(1, Math.min(200, options.limit ?? 40))) as Array<{
+    .all(now, Math.max(1, Math.min(200, options.limit ?? 40))) as Array<{
       id: number;
       monitored_job_id: number;
       url: string;
@@ -334,8 +334,7 @@ export async function verifyPriorityListings(
   const database = getDb();
   const cutoff = Date.now() - (options.maxAgeHours ?? 24) * 3_600_000;
   const limit = Math.max(1, Math.min(200, options.limit ?? 25));
-  const skipWorkday = workdayCooldownUntil() ? 1 : 0;
-  registerIsWorkdayUrl(database);
+  registerWorkdayPaused(database);
   const rows = options.canonicalJobIds?.length
     ? (database
         .prepare(
@@ -353,10 +352,10 @@ export async function verifyPriorityListings(
              AND (EXISTS (SELECT 1 FROM job_recommendations r WHERE r.canonical_job_id = c.id AND r.status = 'active')
                   OR EXISTS (SELECT 1 FROM daily_queue_items q WHERE q.canonical_job_id = c.id AND q.state = 'queued'))
              AND COALESCE(c.verified_at, 0) < ?
-             AND (? = 0 OR is_workday_url(j.url) = 0)
+             AND workday_paused(j.url) = 0
            ORDER BY c.score DESC LIMIT ?`
         )
-        .all(cutoff, skipWorkday, limit) as Array<{ id: number; url: string }>);
+        .all(cutoff, limit) as Array<{ id: number; url: string }>);
 
   const results: Array<{ monitoredJobId: number } & ListingCheck> = [];
   for (const row of rows) {

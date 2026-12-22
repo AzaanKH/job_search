@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ClipboardList, ExternalLink, Loader2, Plus, Search, UserPlus, X } from "lucide-react";
+import { ClipboardList, Loader2, Plus, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
+import { PeopleSearchLinks, SavePerson } from "@/components/SavePerson";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -110,6 +111,10 @@ function TargetRow({ target, onRemove, onSaved }: { target: TargetSummary; onRem
               <Badge variant="outline">No board synced</Badge>
             ) : target.board.failing ? (
               <Badge className="bg-rejected/15 text-rejected hover:bg-rejected/15">Board failing</Badge>
+            ) : target.board.rateLimited ? (
+              <Badge variant="outline" title="The board's server refused the last sync; these roles may be out of date">
+                Board waiting
+              </Badge>
             ) : null}
             {people.length === 0 ? <Badge className="bg-pending/15 text-pending hover:bg-pending/15">No person yet</Badge> : null}
           </div>
@@ -186,21 +191,7 @@ function TargetRow({ target, onRemove, onSaved }: { target: TargetSummary; onRem
 
         <section aria-label="Find people" className="space-y-1.5">
           <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Find people on LinkedIn</h3>
-          <ul className="flex flex-wrap gap-x-3 gap-y-1">
-            {target.peopleSearches.map((search) => (
-              <li key={search.url}>
-                <a
-                  href={search.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
-                >
-                  <Search className="h-3 w-3" aria-hidden="true" /> {search.label}
-                  <ExternalLink className="h-3 w-3 opacity-60" aria-hidden="true" />
-                </a>
-              </li>
-            ))}
-          </ul>
+          <PeopleSearchLinks searches={target.peopleSearches} />
         </section>
       </div>
 
@@ -214,51 +205,6 @@ function TargetRow({ target, onRemove, onSaved }: { target: TargetSummary; onRem
         />
       ) : null}
     </li>
-  );
-}
-
-function SavePerson({ employer, onSaved }: { employer: string; onSaved: () => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [title, setTitle] = useState("");
-  const [profileUrl, setProfileUrl] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      await request("/api/contacts", { employer, name, title, profileUrl });
-      toast.success(`Saved ${name.trim()}`);
-      await onSaved();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not save this person");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="grid gap-2 sm:grid-cols-[1fr_1fr_1.5fr_auto]">
-      <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Name" aria-label="Name" required />
-      <Input
-        value={title}
-        onChange={(event) => setTitle(event.target.value)}
-        placeholder="Title, e.g. University Recruiter"
-        aria-label="Title"
-      />
-      <Input
-        value={profileUrl}
-        onChange={(event) => setProfileUrl(event.target.value)}
-        placeholder="Profile link (where you found them)"
-        aria-label="Profile link"
-        type="url"
-        required
-      />
-      <Button type="submit" size="sm" disabled={busy || !name.trim() || !profileUrl.trim()}>
-        {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-        Save
-      </Button>
-    </form>
   );
 }
 

@@ -102,6 +102,7 @@ export function evaluateEligibility(
   const findings: EligibilityFinding[] = [
     locationFinding(normalizeLocations(posting.locations), profile),
     ...authorizationFindings(text, posting.sourceHints, profile),
+    clearanceFinding(posting.title, description, profile),
     ...(isInternship ? enrollmentFindings(text, profile) : []),
     ...(isInternship ? [termFinding(seasons, profile)] : []),
     ...degreeFindings(text, posting.sourceHints, profile, isInternship),
@@ -212,21 +213,6 @@ function authorizationFindings(
     });
   }
 
-  const clearance =
-    excerpt(text, /\b(?:active|current) (?:dod |doe )?(?:secret|top secret|ts\/sci|ts|security|q) clearance (?:is )?required\b/i) ??
-    excerpt(text, /\bmust (?:have|possess|hold|currently hold) an? (?:active |current )?(?:secret|top secret|ts\/sci|security) clearance\b/i);
-  if (clearance) {
-    findings.push({
-      rule: "clearance",
-      status:
-        auth.hasSecurityClearance === null ? "unknown" : auth.hasSecurityClearance ? "eligible" : "ineligible",
-      reason: auth.hasSecurityClearance
-        ? "Active clearance required; you hold one"
-        : "Posting requires an existing security clearance",
-      evidence: clearance,
-    });
-  }
-
   const noSponsorship =
     excerpt(text, /\b(?:not|unable to|cannot|can't|will not|won't|does not|do not) (?:provide |offer |support )?(?:visa |immigration |employment )?sponsor(?:ship)?\b/i) ??
     excerpt(text, /\bwithout (?:the need for )?(?:current or future )?(?:visa )?sponsorship\b/i) ??
@@ -246,6 +232,77 @@ function authorizationFindings(
   }
 
   return findings;
+}
+
+// "CTJ" is Microsoft's "cleared to join": the clearance must already be held.
+const TITLE_CLEARED_TO_JOIN = /\bCTJ\b|\(cleared\)/i;
+const TITLE_CLEARANCE = /\bTS\/SCI\b|\b(?:top secret|secret|ts|security) clearance\b|\bpolygraph\b|\bw(?:ith|\/) (?:ci |fs |full[- ]scope )?poly\b/i;
+const CLEARANCE_LEVEL = /\btop[- ]secret\b|\bTS\/SCI\b|\bTS clearance\b|\bsecret (?:security )?clearance\b|\bpolygraph\b/i;
+const CLEARANCE_TOPIC = /\bclearances?\b|\bTS\/SCI\b|\bpolygraph\b/i;
+const HELD_NOW = /\b(?:active(?:ly)?|current(?:ly)?|existing)\b/i;
+const MUST_HOLD =
+  /\bmust (?:already |currently )?(?:have|possess|hold)\b|\bmust be\b|\brequire[sd]?\b|\brequirement\b|\bwill not be considered\b|\bmandatory\b/i;
+const OBTAINABLE =
+  /\bobtain(?:ing|ed)?\b|\bacquir(?:e|ing)\b|\beligib(?:le|ility)\b|\bsponsor(?:ed)?\b|\bapply for\b|\bpost[- ]start\b|\bclearable\b|\bnot (?:be )?(?:immediately )?(?:necessary|required|needed)\b/i;
+/** "Active clearance, or the ability to obtain one": either will do. */
+const OBTAIN_INSTEAD = /\bor\b[^.]{0,50}\b(?:ability|able|willing(?:ness)?|eligible|obtain)\b|\bnot (?:be )?(?:immediately )?(?:necessary|required|needed)\b/i;
+/** Boilerplate, perks and preferences that name a clearance without asking for one. */
+const CLEARANCE_ASIDE =
+  /\bfailure to\b|\bpolygraph protection\b|\bprefer(?:red|ably)?\b|\bdesired\b|\bnice to have\b|\ba plus\b|\bdifferential\b|\bmay (?:provide|be)\b|\bcompensation\b/i;
+
+/**
+ * Whether the posting needs a clearance the candidate must already hold.
+ * Many roles only ask for the ability to get one after an offer, so the
+ * title alone does not decide: each sentence that mentions a clearance is
+ * read for whether it must be held now or can be obtained. A posting that
+ * names a level without saying which stays unconfirmed, not hidden.
+ */
+function clearanceFinding(title: string, description: string, profile: CandidateProfile): EligibilityFinding | null {
+  const { hasSecurityClearance, usCitizen } = profile.workAuthorization;
+  let required: string | undefined;
+  let named: string | undefined;
+  let obtainable: string | undefined;
+
+  for (const raw of description.split(/(?<=[.;!?])\s+|[\n\r•·]+/)) {
+    const sentence = raw.replace(/\s+/g, " ").trim();
+    if (!CLEARANCE_TOPIC.test(sentence) || CLEARANCE_ASIDE.test(sentence)) continue;
+    const held = HELD_NOW.test(sentence);
+    if (OBTAINABLE.test(sentence) && (!held || OBTAIN_INSTEAD.test(sentence))) obtainable ??= sentence;
+    else if ((held && MUST_HOLD.test(sentence)) || /\b(?:must|not) (?:already |currently )?(?:have|possess|hold)\b/i.test(sentence)) required ??= sentence;
+    else if (held || CLEARANCE_LEVEL.test(sentence)) named ??= sentence;
+  }
+  if (TITLE_CLEARED_TO_JOIN.test(title)) required ??= title;
+  if (!obtainable && TITLE_CLEARANCE.test(title)) required ??= title;
+
+  if (required) {
+    return {
+      rule: "clearance",
+      status: hasSecurityClearance === null ? "unknown" : hasSecurityClearance ? "eligible" : "ineligible",
+      reason: hasSecurityClearance ? "Active clearance required; you hold one" : "Posting requires an existing security clearance",
+      evidence: clip(required),
+    };
+  }
+  if (obtainable) {
+    return {
+      rule: "clearance",
+      status: hasSecurityClearance || usCitizen ? "eligible" : "unknown",
+      reason: "Asks for a clearance you can get after an offer; you do not need one to apply",
+      evidence: clip(obtainable),
+    };
+  }
+  if (named) {
+    return {
+      rule: "clearance",
+      status: hasSecurityClearance ? "eligible" : "unknown",
+      reason: hasSecurityClearance ? "Names a security clearance; you hold one" : "Names a security clearance; check whether you must already hold it",
+      evidence: clip(named),
+    };
+  }
+  return null;
+}
+
+function clip(sentence: string) {
+  return sentence.length > 240 ? `${sentence.slice(0, 237)}...` : sentence;
 }
 
 function enrollmentFindings(text: string, profile: CandidateProfile) {

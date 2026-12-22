@@ -144,7 +144,8 @@ describe("suggesting and logging", () => {
     const suggestion = unlogged.listUnloggedApplications().find((item) => item.employer === "Quillfield Robotics")!;
     expect(suggestion.posting?.title).toBe("Robotics Software Engineer");
 
-    const applicationId = unlogged.logUnloggedApplication(suggestion.id);
+    const applicationId = unlogged.logUnloggedApplication(suggestion.id, { applicationChannel: "simplify" });
+    expect(applications.getApplication(applicationId)?.applicationChannel).toBe("simplify");
     const application = applications.getApplication(applicationId)!;
     expect(application).toMatchObject({ canonicalJobId: suggestion.posting!.canonicalJobId, submittedAt: START + DAY });
     expect(application.events.map((event) => event.eventType)).toEqual(["submitted"]);

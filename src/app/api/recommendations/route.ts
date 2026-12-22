@@ -31,6 +31,7 @@ export async function GET(request: Request) {
       area,
       roleKind,
       employerSize,
+      groupRepeats: true,
     });
 
     return Response.json({

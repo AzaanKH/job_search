@@ -16,6 +16,7 @@ npm run agent -- hn --area=local --thread=all   # HN "Who is hiring?" posts: rol
 npm run agent -- companies --active
 npm run agent -- health                      # failing or stale boards
 npm run agent -- job 12345                   # one posting: description, requirements vs approved facts, contacts
+npm run agent -- referrals                   # next referral step per company: find, write, follow up, answer
 npm run agent -- targets                     # target companies, saved people, LinkedIn search links
 npm run agent -- facts                       # approved resume facts (the only claims drafts may make)
 npm run agent -- funnel --by=channel         # response rates by source, channel, role type, variant, outreach
@@ -28,7 +29,7 @@ Flags are listed at the top of `scripts/agent.ts`. If the dev server is running 
 
 | Piece | Where |
 | --- | --- |
-| Company boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, custom) | `src/lib/job-board-sync.ts`; companies in `monitored_companies`; every Workday request goes through `src/lib/workday-lane.ts` (one at a time, two-hour pause on a 429 or challenge) |
+| Company boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, custom) | `src/lib/job-board-sync.ts`; companies in `monitored_companies`; every Workday request goes through `src/lib/workday-lane.ts` (one at a time; a 429 or challenge pauses that server group, such as `wd5`, for two hours or more) |
 | Listing feeds (Simplify GitHub lists, Getro, Adzuna, USAJOBS) | `src/lib/discovery-sync.ts`, `src/lib/feed-adapters.ts` |
 | Storage, dedupe, recommendations | `src/lib/job-store.ts`, `src/lib/canonical-jobs.ts`; schema in `src/lib/db-schema.ts` |
 | Ranking and eligibility | `src/lib/match-rank.ts`, `src/lib/job-scoring.ts` (role gate; blocked defense, staffing and consulting employers), `src/lib/eligibility.ts`, `src/lib/employer-size.ts` |
@@ -36,6 +37,7 @@ Flags are listed at the top of `scripts/agent.ts`. If the dev server is running 
 | Leads (HN "Who is hiring?", SEC Form D) and pasted job links | `src/lib/company-signals.ts`, `src/lib/job-links.ts`, `src/lib/ats-links.ts`; page `/leads` |
 | Hacker News posts in full, with where to apply | `src/lib/hn-hiring.ts`; page `/hn` |
 | Target companies and people searches | `src/lib/targets.ts`; page `/targets` |
+| Referral plan (the panel on Matches), drafts and connection notes | `src/lib/referrals.ts`, `src/lib/outreach.ts`, `src/lib/connection-note.ts` |
 | Pages | `src/app/*` (Matches is `/companies`) |
 | Scheduled sync | `scripts/sync.ts` hourly and `scripts/check-mail.ts` every 15 minutes, as headless Windows scheduled tasks (`scripts/register-scheduled-sync.ps1`); output in `data/last-sync.log`, `data/last-mail.log` |
 

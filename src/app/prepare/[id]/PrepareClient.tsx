@@ -126,7 +126,16 @@ export default function PrepareClient({ job }: { job: Job }) {
         ) : null}
       </header>
 
-      <Step number={1} title="How your resume lines up">
+      <Step number={1} id="referral" title="Ask for a referral">
+        <p className="mb-3 text-sm text-muted-foreground">
+          {applied
+            ? "You have applied. Someone inside can still put in a word."
+            : "Do this before you apply: many employers only accept a referral for someone who has not applied yet."}
+        </p>
+        <OutreachPanel canonicalJobId={job.canonicalJobId} />
+      </Step>
+
+      <Step number={2} title="How your resume lines up">
         {fitError ? (
           <div className="rounded-md border border-pending/40 px-4 py-3 text-sm">
             <p>{fitError}</p>
@@ -175,7 +184,7 @@ export default function PrepareClient({ job }: { job: Job }) {
         )}
       </Step>
 
-      <Step number={2} title="Tailored resume">
+      <Step number={3} title="Tailored resume">
         <p className="text-sm text-muted-foreground">
           Picks the bullets that answer this posting. Every line cites a fact you approved; nothing is invented.
         </p>
@@ -215,10 +224,6 @@ export default function PrepareClient({ job }: { job: Job }) {
         ) : null}
       </Step>
 
-      <Step number={3} title="Reach out">
-        <OutreachPanel canonicalJobId={job.canonicalJobId} />
-      </Step>
-
       <Step number={4} title="Apply">
         <div className="flex flex-wrap items-center gap-2">
           {job.url ? (
@@ -254,9 +259,9 @@ export default function PrepareClient({ job }: { job: Job }) {
   );
 }
 
-function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
+function Step({ number, id, title, children }: { number: number; id?: string; title: string; children: ReactNode }) {
   return (
-    <section className="grid gap-x-4 gap-y-3 border-t pt-6 sm:grid-cols-[2rem_minmax(0,1fr)]">
+    <section id={id} className="scroll-mt-20 grid gap-x-4 gap-y-3 border-t pt-6 sm:grid-cols-[2rem_minmax(0,1fr)]">
       <span className="font-serif text-2xl font-semibold leading-none text-muted-foreground tabular-nums">{number}</span>
       <div className="min-w-0">
         <h2 className="text-lg font-semibold tracking-tight">{title}</h2>

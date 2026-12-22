@@ -128,7 +128,8 @@ export type MonitoredJobSummary = {
   status: JobStatus;
 };
 
-export type SyncRunStatus = "running" | "success" | "failed" | "anomaly";
+/** `rate_limited`: the server asked us to slow down, which says nothing about the board. */
+export type SyncRunStatus = "running" | "success" | "failed" | "anomaly" | "rate_limited";
 
 export type SyncRunSummary = {
   id: number;
@@ -169,6 +170,8 @@ export type SyncHealthSummary = {
     healthyCompanies: number;
     staleCompanies: number;
     failingCompanies: number;
+    /** Last refused by a rate limit rather than failing. */
+    rateLimitedCompanies: number;
     customCompanies: number;
     jobsLast24Hours: number;
   };
@@ -184,6 +187,8 @@ export type SyncHealthSummary = {
     consecutiveFailures: number;
     nextDueAt: number;
   }>;
+  /** Workday server groups being left alone right now (see workday-lane). */
+  workdayPauses: Array<{ pod: string; until: number; refusals: number; response: string }>;
 };
 
 export type RecommendationSummary = {
@@ -221,8 +226,20 @@ export type RecommendationSummary = {
   rank?: number;
   /** Why the rank differs from the fit score, in plain words. */
   rankNotes?: string[];
-  /** Saved contacts at this employer. */
-  contactCount?: number;
+  /** Names of people saved at this employer, who could refer you. */
+  people?: string[];
+  /** Your email shows an application to this role that was never logged. */
+  appliedInMail?: { suggestionId: number; appliedAt?: number; rejectedAt?: number };
+  /** The employer's other openings with the same title, when repeats are grouped. */
+  openings?: RoleOpening[];
+};
+
+export type RoleOpening = {
+  monitoredJobId: number;
+  canonicalJobId: number;
+  location: string;
+  url: string;
+  postedAt?: string;
 };
 
 export type MorningReportRole = {

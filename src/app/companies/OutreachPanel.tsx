@@ -20,6 +20,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { PeopleSearchLinks } from "@/components/SavePerson";
+import { connectionNote } from "@/lib/connection-note";
+import type { PeopleSearch } from "@/lib/targets";
 import type { JobContact } from "@/lib/contacts";
 import type { OutreachThread } from "@/lib/outreach";
 
@@ -29,6 +32,7 @@ type OutreachData = {
   contacts: JobContact[];
   threads: OutreachThread[];
   applicationId?: number;
+  peopleSearches: PeopleSearch[];
 };
 
 /** Contacts and outreach drafts for one role, shown beside it in the queue. */
@@ -114,6 +118,13 @@ export default function OutreachPanel({ canonicalJobId }: { canonicalJobId: numb
         </div>
       </div>
 
+      <div className="space-y-1.5 text-sm">
+        <p className="text-muted-foreground">
+          Find someone on LinkedIn, then use Add to save them with their profile link. Alumni and engineers can refer you.
+        </p>
+        <PeopleSearchLinks searches={data.peopleSearches} />
+      </div>
+
       {showAdd ? (
         <AddContactForm
           busy={busy}
@@ -128,7 +139,7 @@ export default function OutreachPanel({ canonicalJobId }: { canonicalJobId: numb
 
       {data.contacts.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No contacts yet. Scan the posting for a named recruiter, scan an employer team page, or add someone you know.
+          Nobody saved yet. You can also scan the posting for a named recruiter, or scan an employer team page.
         </p>
       ) : (
         <ul className="space-y-3">
@@ -136,6 +147,17 @@ export default function OutreachPanel({ canonicalJobId }: { canonicalJobId: numb
             <li key={contact.id} className="rounded-md border bg-background p-3">
               <ContactRow
                 contact={contact}
+                note={
+                  contact.name
+                    ? connectionNote({
+                        name: contact.name,
+                        relevance: contact.relevance,
+                        title: data.job.title,
+                        employer: data.job.employer,
+                        applied: Boolean(data.applicationId),
+                      })
+                    : undefined
+                }
                 busy={busy}
                 onConfirm={() =>
                   run(() => request(`/api/contacts/${contact.id}`, { method: "PATCH", body: JSON.stringify({ confidence: "confirmed" }) }), "Marked as confirmed")
@@ -175,6 +197,7 @@ export default function OutreachPanel({ canonicalJobId }: { canonicalJobId: numb
 
 function ContactRow({
   contact,
+  note,
   busy,
   onConfirm,
   onArchive,
@@ -182,6 +205,8 @@ function ContactRow({
   onDraft,
 }: {
   contact: JobContact;
+  /** Short enough for a LinkedIn connection request. */
+  note?: string;
   busy: boolean;
   onConfirm: () => void;
   onArchive: () => void;
@@ -223,6 +248,21 @@ function ContactRow({
         {onDraft ? (
           <Button size="sm" disabled={busy} onClick={onDraft}>
             <Mail className="h-4 w-4" /> Draft
+          </Button>
+        ) : null}
+        {note ? (
+          <Button
+            size="sm"
+            variant="outline"
+            title={note}
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(note)
+                .then(() => toast.success("Connection note copied", { description: note }))
+                .catch(() => toast.error("Could not copy the note"))
+            }
+          >
+            <Copy className="h-4 w-4" /> Connection note
           </Button>
         ) : null}
         {contact.confidence === "uncertain" ? (

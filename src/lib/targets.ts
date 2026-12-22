@@ -20,7 +20,7 @@ export type PeopleSearch = { label: string; url: string };
 
 export type TargetSummary = StoredTarget & {
   key: string;
-  board: { company: string; atsType: string; active: boolean; failing: boolean } | null;
+  board: { company: string; atsType: string; active: boolean; failing: boolean; rateLimited: boolean } | null;
   activeMatches: number;
   topMatches: Array<{ canonicalJobId?: number; title: string; location: string; url: string }>;
   applications: { total: number; open: number; rejected: number; advanced: number; lastAt?: number };
@@ -101,6 +101,10 @@ export function peopleSearches(employer: string, schools: string[]): PeopleSearc
   ];
 }
 
+export function approvedSchools(database: Database.Database = getDb()) {
+  return schoolNames(getApprovedEvidence(database).filter((record) => record.kind === "education").map((record) => record.statement));
+}
+
 export function listTargets(database: Database.Database = getDb()): TargetSummary[] {
   const targets = listStoredTargets(database);
   if (targets.length === 0) return [];
@@ -126,7 +130,7 @@ export function listTargets(database: Database.Database = getDb()): TargetSummar
        FROM monitored_companies m`
     )
     .all() as Array<{ company: string; ats_type: string; active: number; last_status: string | null }>;
-  const schools = schoolNames(getApprovedEvidence(database).filter((record) => record.kind === "education").map((record) => record.statement));
+  const schools = approvedSchools(database);
 
   return targets.map((target) => {
     const key = keyOf.get(target.employer)!;
@@ -142,6 +146,7 @@ export function listTargets(database: Database.Database = getDb()): TargetSummar
             atsType: board.ats_type,
             active: board.active === 1,
             failing: board.last_status === "failed" || board.last_status === "anomaly",
+            rateLimited: board.last_status === "rate_limited",
           }
         : null,
       activeMatches: matchesByKey.get(key)?.length ?? 0,

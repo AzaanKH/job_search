@@ -32,8 +32,10 @@ export type ReaderRole = {
   sourceCount?: number;
   /** Why the role sits where it does in the list, beyond its fit score. */
   rankNotes?: string[];
-  /** Saved contacts at this employer. */
-  contactCount?: number;
+  /** Names of people saved at this employer. */
+  people?: string[];
+  /** Openings this row stands for, when the employer lists the role more than once. */
+  openingCount?: number;
 };
 
 /** A single-key action on the selected role, e.g. `a` to mark applied. */
@@ -272,7 +274,8 @@ function ListRow({
         <span className="mt-1 flex justify-between gap-2 text-xs text-muted-foreground">
           <span className="truncate">
             {getRecommendationScoreLabel(role.score)}
-            {role.contactCount ? `, ${role.contactCount} contact${role.contactCount === 1 ? "" : "s"}` : ""}
+            {role.openingCount && role.openingCount > 1 ? `, ${role.openingCount} openings` : ""}
+            {role.people?.length ? `, know ${role.people[0]}` : ""}
           </span>
           {age ? <span className="shrink-0 tabular-nums">{age}</span> : null}
         </span>

@@ -30,7 +30,7 @@ export const recommendationStatuses = [
   "closed",
   "stale",
 ] as const;
-export const syncRunStatuses = ["running", "success", "failed", "anomaly"] as const;
+export const syncRunStatuses = ["running", "success", "failed", "anomaly", "rate_limited"] as const;
 export const trackerSourceStates = ["open", "closed"] as const;
 export const trackerUserStates = ["new", "seen", "dismissed", "applied"] as const;
 export const trackerOutboxKinds = ["upsert", "closure"] as const;

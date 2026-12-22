@@ -115,6 +115,31 @@ export function setApplicationChannel(applicationId: number, channel: Applicatio
   return getApplication(applicationId, database)!;
 }
 
+/**
+ * Records one channel for every listed application that has none, and returns
+ * the ids it changed. Recorded channels are left alone.
+ */
+export function fillMissingChannels(applicationIds: number[], channel: ApplicationChannel, database: Database.Database = getDb()) {
+  return database
+    .prepare(
+      `UPDATE applications SET application_channel = ?, updated_at = ?
+       WHERE application_channel IS NULL AND id IN (SELECT value FROM json_each(?)) RETURNING id`
+    )
+    .pluck()
+    .all(channel, Date.now(), JSON.stringify(applicationIds)) as number[];
+}
+
+/** Undo for fillMissingChannels: clears the channel where it is still the one filled in. */
+export function clearApplicationChannels(applicationIds: number[], channel: ApplicationChannel, database: Database.Database = getDb()) {
+  return database
+    .prepare(
+      `UPDATE applications SET application_channel = NULL, updated_at = ?
+       WHERE application_channel = ? AND id IN (SELECT value FROM json_each(?)) RETURNING id`
+    )
+    .pluck()
+    .all(Date.now(), channel, JSON.stringify(applicationIds)) as number[];
+}
+
 /** Removes a mistaken outcome. The submission event is part of the attribution and stays. */
 export function deleteApplicationEvent(eventId: number, database: Database.Database = getDb()) {
   const event = database.prepare("SELECT event_type FROM application_events WHERE id = ?").get(eventId) as

@@ -16,6 +16,7 @@
 //   contacts [--employer=<name>]    saved people and recruiting inboxes
 //   facts                           approved resume facts (what drafts and tailored resumes may claim)
 //   funnel [--by=source|channel|role_type|variant|outreach]
+//   referrals                       who to ask for a referral next: one step per company, with people searches
 //   targets                         target companies: matches, history, saved people, people searches
 //   brief                           a short Markdown digest to paste into a phone assistant (prints Markdown)
 
@@ -24,8 +25,9 @@ import { listApplications } from "../src/lib/applications";
 import { listContacts, listContactsForJob } from "../src/lib/contacts";
 import { getDb } from "../src/lib/db";
 import { getApprovedEvidence } from "../src/lib/evidence-bank";
-import { getFunnelReport, type FunnelDimension } from "../src/lib/funnel-analytics";
+import { FUNNEL_DIMENSIONS, getFunnelReport, type FunnelDimension } from "../src/lib/funnel-analytics";
 import { extractRequirements, matchRequirements } from "../src/lib/resume-suggestions";
+import { getReferralPlan } from "../src/lib/referrals";
 import { listTargets } from "../src/lib/targets";
 import { parseEmployerSize } from "../src/lib/employer-size";
 import { LEAD_AREAS, listLeads, type LeadArea, type LeadStatus, type SignalSource } from "../src/lib/company-signals";
@@ -63,6 +65,7 @@ const COMMANDS: Record<string, () => unknown> = {
       area,
       roleKind: (flag("role") ?? "all") as RoleKind,
       employerSize: parseEmployerSize(flag("size") ?? null),
+      groupRepeats: true,
     }).map((match) => ({
       id: match._id,
       canonicalJobId: match.canonicalJobId,
@@ -76,6 +79,9 @@ const COMMANDS: Record<string, () => unknown> = {
       eligibility: match.eligibilityStatus,
       postedAt: iso(match.postedAt),
       firstSeenAt: iso(match.firstSeenAt),
+      people: match.people,
+      emailShowsApplied: match.appliedInMail ? iso(match.appliedInMail.appliedAt ?? match.appliedInMail.rejectedAt) : undefined,
+      sameTitle: match.openings?.map((opening) => ({ canonicalJobId: opening.canonicalJobId, location: opening.location, url: opening.url })),
     }));
   },
 
@@ -187,7 +193,11 @@ const COMMANDS: Record<string, () => unknown> = {
 
   health() {
     const health = getSyncHealth();
-    return { totals: health.totals, failing: health.companies.filter((company) => company.lastStatus && company.lastStatus !== "success") };
+    return {
+      totals: health.totals,
+      workdayPauses: health.workdayPauses.map((pause) => ({ ...pause, until: new Date(pause.until).toISOString() })),
+      failing: health.companies.filter((company) => company.lastStatus && company.lastStatus !== "success"),
+    };
   },
 
   job() {
@@ -253,6 +263,7 @@ const COMMANDS: Record<string, () => unknown> = {
 
   funnel() {
     const by = (flag("by") ?? "source") as FunnelDimension;
+    if (!FUNNEL_DIMENSIONS.includes(by)) throw new Error(`--by must be one of ${FUNNEL_DIMENSIONS.join(", ")}`);
     const report = getFunnelReport({ dimension: by });
     const row = (group: typeof report.overall) => ({
       group: group.label,
@@ -268,11 +279,25 @@ const COMMANDS: Record<string, () => unknown> = {
     return { by, overall: row(report.overall), groups: report.groups.map(row), notes: report.notes };
   },
 
+  referrals() {
+    const plan = getReferralPlan();
+    return {
+      ...plan,
+      companies: plan.companies.map((company) => ({
+        ...company,
+        key: undefined,
+        followUpAt: iso(company.followUpAt),
+        repliedAt: iso(company.repliedAt),
+        prepare: `/prepare/${company.role.canonicalJobId}`,
+      })),
+    };
+  },
+
   targets() {
     return listTargets().map((target) => ({
       employer: target.employer,
       note: target.note,
-      board: target.board ? `${target.board.atsType}${target.board.failing ? " (failing)" : ""}` : "none",
+      board: target.board ? `${target.board.atsType}${target.board.failing ? " (failing)" : target.board.rateLimited ? " (rate limited, matches may be old)" : ""}` : "none",
       activeMatches: target.activeMatches,
       topMatches: target.topMatches,
       applications: target.applications,
@@ -287,9 +312,9 @@ const TEXT_COMMANDS: Record<string, () => string> = {
   brief() {
     const today = getTodaySummary({});
     const alerts = listMailAlerts();
-    const matches = getRecommendations({ status: "active", limit: 10, area: "washington" });
+    const matches = getRecommendations({ status: "active", limit: 10, area: "washington", groupRepeats: true });
     const funnel = getFunnelReport({ dimension: "channel" }).overall;
-    const targets = listTargets();
+    const referrals = getReferralPlan();
     const lines = [
       `# Job search brief, ${today.date}`,
       "",
@@ -302,16 +327,23 @@ const TEXT_COMMANDS: Record<string, () => string> = {
         lines.push(`- ${alert.kind} from ${alert.employer}${alert.deadlineAt ? `, due ${iso(alert.deadlineAt)}` : ""}: ${alert.subject}`);
       }
     }
-    lines.push("", "## Top roles in Washington");
-    for (const match of matches) lines.push(`- ${match.employer ?? match.company}: ${match.title} (${match.location}) ${match.url}`);
-    const needPeople = targets.filter((target) => !target.contacts.some((contact) => contact.name) && target.activeMatches > 0);
-    if (needPeople.length) {
-      lines.push("", "## Target companies with open roles and nobody to contact yet");
-      for (const target of needPeople.slice(0, 8)) {
-        const best = target.topMatches[0];
-        lines.push(`- ${target.employer}: ${target.activeMatches} open${best ? `, best fit "${best.title}"` : ""}`);
+    const asks = referrals.companies.filter((company) => company.step !== "waiting").slice(0, 8);
+    if (asks.length) {
+      lines.push("", `## Ask for a referral (${referrals.sentThisWeek} of ${referrals.weeklyGoal} people written to in the last 7 days)`);
+      for (const { employer, step, person, role } of asks) {
+        const who = person?.name ?? "someone";
+        const action = {
+          find: "find someone who works there",
+          message: `write to ${who}`,
+          follow_up: `follow up with ${who}`,
+          replied: `${who} replied; answer, then apply`,
+          waiting: "",
+        }[step];
+        lines.push(`- ${employer}: ${action}, about "${role.title}"`);
       }
     }
+    lines.push("", "## Top roles in Washington");
+    for (const match of matches) lines.push(`- ${match.employer ?? match.company}: ${match.title} (${match.location}${match.openings ? `, ${match.openings.length + 1} openings` : ""}) ${match.url}`);
     return `${lines.join("\n")}\n`;
   },
 };

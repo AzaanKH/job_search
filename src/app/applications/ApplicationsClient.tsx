@@ -19,7 +19,7 @@ import MailSuggestions from "./MailSuggestions";
 const DIMENSIONS: Array<{ value: FunnelDimension; label: string }> = [
   { value: "source", label: "Source" },
   { value: "role_type", label: "Role type" },
-  { value: "variant", label: "Resume variant" },
+  { value: "variant", label: "Resume" },
   { value: "channel", label: "Channel" },
   { value: "outreach", label: "Outreach" },
 ];
@@ -138,6 +138,32 @@ export default function ApplicationsClient() {
     }
   };
 
+  const fillChannels = async (ids: number[], applicationChannel: ApplicationChannel) => {
+    const label = APPLICATION_CHANNEL_LABELS[applicationChannel];
+    if (!window.confirm(`Record "${label}" for ${ids.length} ${ids.length === 1 ? "application" : "applications"}? You can undo this right after.`)) return;
+    const change = (action: "fill" | "undo", changed: number[]) =>
+      request<{ ids: number[] }>("/api/applications/channel", {
+        method: "POST",
+        body: JSON.stringify({ action, ids: changed, applicationChannel }),
+      });
+    try {
+      const { ids: filled } = await change("fill", ids);
+      await load();
+      toast.success(`Recorded "${label}" for ${filled.length}`, {
+        duration: 15_000,
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void change("undo", filled)
+              .then(load)
+              .catch(() => toast.error("Unable to undo")),
+        },
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to record how you applied");
+    }
+  };
+
   const deleteEvent = async (applicationId: number, eventId: number) => {
     if (!window.confirm("Delete this outcome?")) return;
     try {
@@ -161,6 +187,8 @@ export default function ApplicationsClient() {
         (!needle || `${application.employer} ${application.title}`.toLowerCase().includes(needle))
     );
   }, [applications, search, stage]);
+
+  const withoutChannel = visible.filter((application) => !application.applicationChannel);
 
   return (
     <div className="space-y-10">
@@ -236,13 +264,17 @@ export default function ApplicationsClient() {
                     {thread.lastSentAt ? `. Last sent ${shortDate(thread.lastSentAt)}` : ""}
                   </div>
                 </div>
-                {thread.followUpAt ? (
-                  <span className="text-xs font-medium text-pending tabular-nums">Due {shortDate(thread.followUpAt)}</span>
-                ) : null}
+                <div className="flex items-center gap-3 text-xs font-medium">
+                  {thread.followUpAt ? <span className="text-pending tabular-nums">Due {shortDate(thread.followUpAt)}</span> : null}
+                  {thread.canonicalJobId ? (
+                    <a href={`/prepare/${thread.canonicalJobId}#referral`} className="underline underline-offset-2">
+                      Draft the follow-up
+                    </a>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">Open the role&apos;s Outreach panel in Today&apos;s Queue to draft the follow-up.</p>
         </section>
       ) : null}
 
@@ -274,6 +306,37 @@ export default function ApplicationsClient() {
                 className="h-8 w-52 pl-8"
               />
             </label>
+          </div>
+        ) : null}
+        {withoutChannel.length > 0 ? (
+          <div className="flex flex-col gap-2 rounded-md border border-pending/40 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              {withoutChannel.length} of the {visible.length} shown {withoutChannel.length === 1 ? "does" : "do"} not say how
+              you applied, so the funnel cannot compare referrals with cold applications. Search or filter first, then set
+              them together; recorded ones stay as they are.
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" className="shrink-0">
+                  Set all {withoutChannel.length} <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {APPLICATION_CHANNELS.map((channel) => (
+                  <DropdownMenuItem
+                    key={channel}
+                    onSelect={() =>
+                      void fillChannels(
+                        withoutChannel.map((application) => application.id),
+                        channel
+                      )
+                    }
+                  >
+                    {APPLICATION_CHANNEL_LABELS[channel]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         ) : null}
         {applications.length === 0 ? (

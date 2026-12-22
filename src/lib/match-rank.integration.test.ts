@@ -24,7 +24,12 @@ describe("match ranking", () => {
     const earlyCareer = rankMatch({ ...base, scoreReasons: [...base.scoreReasons, "Early-career level"] }, EMPTY_PREFERENCES, NOW);
     const unconfirmed = rankMatch({ ...base, eligibilityStatus: "unknown" }, EMPTY_PREFERENCES, NOW);
     expect(fresh.components).toMatchObject({ fit: 20, freshness: 19, eligibility: 8, careerLevel: 0 });
-    expect(old.components.freshness).toBe(0);
+    // Past a month a role keeps sinking, down to a floor at 90 days.
+    const aged = (days: number) =>
+      rankMatch({ ...base, postedAt: new Date(NOW - days * DAY).toISOString() }, EMPTY_PREFERENCES, NOW).components.freshness;
+    expect(aged(30)).toBe(0);
+    expect(old.components.freshness).toBe(-3);
+    expect([aged(60), aged(90), aged(400)]).toEqual([-8, -15, -15]);
     expect(earlyCareer.rank).toBe(fresh.rank + 12);
     expect(unconfirmed.rank).toBe(fresh.rank - 8);
   });
@@ -56,6 +61,14 @@ describe("match ranking", () => {
     expect(cool.notes).toEqual(["You dismissed 4 roles here and applied to none"]);
     expect(security.components.learned).toBe(-6);
     expect(security.notes[0]).toContain('"security"');
+  });
+
+  it("raises roles where someone could refer you, and sinks ones your email says you applied to", () => {
+    const plain = rankMatch(base, EMPTY_PREFERENCES, NOW);
+    const known = rankMatch({ ...base, people: ["Rowan Vale"] }, EMPTY_PREFERENCES, NOW);
+    expect(known.rank).toBe(plain.rank + 6);
+    expect(known.notes).toEqual(["You could ask Rowan Vale for a referral"]);
+    expect(rankMatch({ ...base, appliedInMail: true }, EMPTY_PREFERENCES, NOW).rank).toBeLessThan(plain.rank - 50);
   });
 
   it("ignores the words every engineering title shares", () => {
@@ -152,6 +165,32 @@ describe("triage on stored matches", () => {
     const later = Date.now() + 40 * DAY;
     expect(store.countBulkDismiss({ olderThanDays: 30 })).toBe(0);
     expect(store.countBulkDismiss({ olderThanDays: 30 }, later)).toBe(active().length);
+  });
+
+  it("groups one employer's repeats of a title without dropping any, and counts them as one dismissal", () => {
+    addCompany("Tern Robotics", [
+      job("t1", "Firmware Engineer I"),
+      job("t2", "Firmware Engineer I"),
+      job("t3", "Firmware Engineer I"),
+      job("t4", "Perception Engineer I"),
+    ]);
+    const tern = (groupRepeats: boolean) =>
+      store.getRecommendations({ status: "active", limit: 100, groupRepeats }).filter((role) => role.employer === "Tern Robotics");
+    expect(tern(false)).toHaveLength(4);
+    const grouped = tern(true);
+    expect(grouped).toHaveLength(2);
+    const firmware = grouped.find((role) => role.title === "Firmware Engineer I")!;
+    expect(firmware.openings).toHaveLength(2);
+    expect(grouped.find((role) => role.title === "Perception Engineer I")?.openings).toBeUndefined();
+
+    const ids = [firmware.monitoredJobId, ...firmware.openings!.map((opening) => opening.monitoredJobId)];
+    expect(new Set(ids).size).toBe(3);
+    expect(store.bulkDismiss({ monitoredJobIds: ids }).sort()).toEqual([...ids].sort());
+    expect(tern(false).map((role) => role.title)).toEqual(["Perception Engineer I"]);
+    const preferences = rank.loadTriagePreferences();
+    expect(preferences.coolEmployers.has("tern robotics")).toBe(false);
+    expect(preferences.declinedEmployers.has("tern robotics")).toBe(false);
+    expect(preferences.dismissedTitleWords.has("firmware")).toBe(false);
   });
 
   it("summarizes the day", async () => {

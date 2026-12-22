@@ -4,9 +4,9 @@
 
 import type Database from "better-sqlite3";
 import { getCandidateProfile } from "@/lib/candidate-profile";
-import { attachSourceJob, refreshCanonicalJob, retireEmptyCanonical, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
+import { attachSourceJob, refreshCanonicalJob, resolveCanonicalId, retireEmptyCanonical, splitMisgroupedCanonicals } from "@/lib/canonical-jobs";
 import { normalizeEmployerKey } from "@/lib/job-identity";
-import { reevaluateStoredJobs } from "@/lib/job-evaluation";
+import { reevaluateStoredJobs, refreshRecommendationRelevance } from "@/lib/job-evaluation";
 import { htmlToText } from "@/lib/html-text";
 import { scoreJob } from "@/lib/job-scoring";
 
@@ -38,6 +38,36 @@ export function runDataMigrations(database: Database.Database) {
   // Enrichment gave up on Greenhouse links that redirect to the client-rendered
   // board or are blocked; it now reads those through the Greenhouse API.
   runOnce(database, "data:retry_greenhouse_redirects_v1", () => retryGreenhouseRedirects(database));
+  // Workday's rate limits were recorded as the board failing, so working
+  // boards waited days between tries.
+  runOnce(database, "data:workday_rate_limited_runs_v1", () => relabelRateLimitedRuns(database));
+  // The clearance rule now reads titles and tells "must hold" from "can obtain".
+  runOnce(database, "data:clearance_rule_v2", () => reevaluateClearance(database));
+}
+
+function relabelRateLimitedRuns(database: Database.Database) {
+  const result = database
+    .prepare(
+      `UPDATE sync_runs SET status = 'rate_limited'
+       WHERE status = 'failed' AND source_type = 'workday'
+         AND (error LIKE '%asked us to slow down%' OR error LIKE '%429 Too Many Requests%')`
+    )
+    .run();
+  return { relabeled: result.changes };
+}
+
+function reevaluateClearance(database: Database.Database) {
+  const now = Date.now();
+  const profile = getCandidateProfile(database);
+  const touched = reevaluateStoredJobs(database, profile, { mentioning: /clearance|\bTS\/SCI\b|\bCTJ\b|\bpoly(?:graph)?\b|\(cleared\)/i });
+  const canonicalOf = database.prepare("SELECT canonical_job_id FROM monitored_jobs WHERE id = ?").pluck();
+  const canonicalIds = new Set<number>();
+  for (const id of touched) {
+    const canonicalId = canonicalOf.get(id) as number | null;
+    if (canonicalId) canonicalIds.add(resolveCanonicalId(database, canonicalId));
+  }
+  for (const id of canonicalIds) refreshCanonicalJob(database, id, now);
+  return { reevaluated: touched.size, ...refreshRecommendationRelevance(database, [...canonicalIds], profile.profile, now) };
 }
 
 function retryGreenhouseRedirects(database: Database.Database) {

@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Loader2, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { toast } from "sonner";
+import { MarkAppliedMenu } from "@/components/MarkAppliedMenu";
 import { Button } from "@/components/ui/button";
+import type { ApplicationChannel } from "@/lib/application-channels";
 import type { UnloggedApplication } from "@/lib/mail-unlogged";
 
 const COLLAPSED = 8;
@@ -26,13 +28,13 @@ export default function UnloggedApplications({
 
   if (suggestions.length === 0) return null;
 
-  const act = async (action: "log" | "dismiss", ids: number[], key: number | "all") => {
+  const act = async (action: "log" | "dismiss", ids: number[], key: number | "all", applicationChannel?: ApplicationChannel) => {
     setBusy(key);
     try {
       const response = await fetch("/api/mail-applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, ids }),
+        body: JSON.stringify({ action, ids, applicationChannel }),
       });
       const data = (await response.json().catch(() => ({}))) as {
         done?: number;
@@ -55,7 +57,7 @@ export default function UnloggedApplications({
     }
   };
 
-  const logAll = () => {
+  const logAll = (channel?: ApplicationChannel) => {
     const rejected = suggestions.filter((suggestion) => suggestion.rejectedAt).length;
     const message =
       `Log all ${suggestions.length} as applications?` +
@@ -65,7 +67,8 @@ export default function UnloggedApplications({
       void act(
         "log",
         suggestions.map((suggestion) => suggestion.id),
-        "all"
+        "all",
+        channel
       );
   };
 
@@ -82,13 +85,17 @@ export default function UnloggedApplications({
           </h2>
           <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
             Your email has receipts or rejections for these roles, but they are not in your applications. Logging one adds it with
-            its real date, and its rejection when there was one.
+            its real date, and its rejection when there was one. Say how you applied if you
+            remember; the email does not show it.
           </p>
         </div>
-        <Button variant="outline" size="sm" disabled={busy !== null} onClick={logAll}>
-          {busy === "all" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-          Log all
-        </Button>
+        <MarkAppliedMenu
+          label="Log all"
+          disabled={busy !== null}
+          icon={busy === "all" ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+          onApply={(channel) => logAll(channel)}
+          onUnsure={() => logAll()}
+        />
       </div>
       <ul className="divide-y rounded-lg border bg-card text-sm">
         {shown.map((suggestion) => (
@@ -114,15 +121,13 @@ export default function UnloggedApplications({
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="outline"
+              <MarkAppliedMenu
+                label="Log"
                 disabled={busy !== null}
-                onClick={() => void act("log", [suggestion.id], suggestion.id)}
-              >
-                {busy === suggestion.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                Log
-              </Button>
+                icon={busy === suggestion.id ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+                onApply={(channel) => void act("log", [suggestion.id], suggestion.id, channel)}
+                onUnsure={() => void act("log", [suggestion.id], suggestion.id)}
+              />
               <Button
                 size="sm"
                 variant="ghost"

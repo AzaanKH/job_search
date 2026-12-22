@@ -56,7 +56,9 @@ import { formatPostingDate } from "@/lib/posting-dates";
 import { cn } from "@/lib/utils";
 import DailyQueuePanel from "./DailyQueuePanel";
 import RecommendationsPanel from "./RecommendationsPanel";
+import ReferralsPanel from "./ReferralsPanel";
 import TodayStrip from "./TodayStrip";
+import type { ReferralPlan } from "@/lib/referrals";
 import type { TodaySummary } from "@/lib/today-summary";
 import type { LocationArea, LocationAreaCounts } from "@/lib/location-area";
 import type { RoleKind, RoleKindCounts } from "@/lib/role-kind";
@@ -81,6 +83,7 @@ type CompaniesClientProps = {
   initialRoleCounts: RoleKindCounts;
   initialSizeCounts: EmployerSizeCounts;
   initialToday: TodaySummary;
+  initialReferrals: ReferralPlan;
 };
 
 type RecommendationsResponse = {
@@ -106,6 +109,7 @@ export default function CompaniesClient({
   initialRoleCounts,
   initialSizeCounts,
   initialToday,
+  initialReferrals,
 }: CompaniesClientProps) {
   const [companies, setCompanies] =
     useState<MonitoredCompany[]>(initialCompanies);
@@ -119,6 +123,7 @@ export default function CompaniesClient({
   const [roleCounts, setRoleCounts] = useState(initialRoleCounts);
   const [sizeCounts, setSizeCounts] = useState(initialSizeCounts);
   const [today, setToday] = useState(initialToday);
+  const [referrals, setReferrals] = useState(initialReferrals);
   // Shared by Today and Matches. The ref holds the latest choice so a slow
   // response for an earlier area is dropped instead of shown.
   const [filter, setFilter] = useState<MatchFilter>({
@@ -170,6 +175,10 @@ export default function CompaniesClient({
     feedbackTimeoutsRef.current.set(key, timeout);
   }, []);
 
+  const loadReferrals = useCallback(async () => {
+    setReferrals(await apiRequest<ReferralPlan>("/api/referrals"));
+  }, []);
+
   const loadDashboard = useCallback(async () => {
     const requested = filterRef.current;
     try {
@@ -191,6 +200,7 @@ export default function CompaniesClient({
       )
         .then(setToday)
         .catch(() => undefined);
+      void loadReferrals().catch(() => undefined);
 
       setCompanies(companiesResult.companies);
       setMorningReportRoles(morningReportResult.roles);
@@ -205,7 +215,7 @@ export default function CompaniesClient({
         error instanceof Error ? error.message : "Unable to load dashboard"
       );
     }
-  }, []);
+  }, [loadReferrals]);
 
   const handleFilterChange = async (change: Partial<MatchFilter>) => {
     const next = { ...filterRef.current, ...change };
@@ -713,6 +723,7 @@ export default function CompaniesClient({
       </div>
 
       <TodayStrip summary={today} />
+      <ReferralsPanel plan={referrals} onChanged={loadReferrals} />
 
       <Tabs defaultValue="queue" className="gap-6">
         <TabsList className="w-full justify-start overflow-x-auto">

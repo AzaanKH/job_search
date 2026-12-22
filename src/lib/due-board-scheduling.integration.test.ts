@@ -74,6 +74,24 @@ describe("due board selection", () => {
     expect(due).toEqual(["Cedar Works", "Aspen Ledger", "Birch Signal"]);
   });
 
+  it("puts a rate-limited board behind the others that are due, without a failure wait", async () => {
+    const store = await import("./job-store");
+    const { getDb } = await import("./db");
+    const now = 4_000 * HOUR;
+    const refused = await addBoard("Juniper Freight", "workday", 1, now - 40 * HOUR);
+    await addBoard("Kestrel Labs", "workday", 1, now - 30 * HOUR);
+    const insert = getDb().prepare(
+      "INSERT INTO sync_runs (created_at, started_at, company_id, company, source_type, status) VALUES (?, ?, ?, 'Juniper Freight', 'workday', 'rate_limited')"
+    );
+    for (const hoursAgo of [9, 6, 3]) insert.run(now - hoursAgo * HOUR, now - hoursAgo * HOUR, refused);
+
+    const due = store.listDueSupportedCompanies(now, 50).map((company) => company.company);
+
+    expect(due).toEqual(["Kestrel Labs", "Juniper Freight"]);
+    const skipped = store.listDueSupportedCompanies(now, 1, { skip: (company) => company.company === "Kestrel Labs" });
+    expect(skipped.map((company) => company.company)).toEqual(["Juniper Freight"]);
+  });
+
   it("leaves Workday boards out during a cooldown so other due boards take their slots", async () => {
     const lane = await import("./workday-lane");
     const { syncDueCompanies } = await import("./job-board-sync");

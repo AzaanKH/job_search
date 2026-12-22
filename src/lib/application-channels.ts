@@ -3,7 +3,7 @@
 // without pulling in the database. Outreach is tracked separately (threads
 // linked to the application), so it is not a channel.
 
-export const APPLICATION_CHANNELS = ["employer_site", "simplify", "referral", "job_board", "recruiter"] as const;
+export const APPLICATION_CHANNELS = ["referral", "employer_site", "simplify", "job_board", "recruiter"] as const;
 export type ApplicationChannel = (typeof APPLICATION_CHANNELS)[number];
 
 export const APPLICATION_CHANNEL_LABELS: Record<ApplicationChannel, string> = {

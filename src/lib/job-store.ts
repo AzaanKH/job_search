@@ -28,10 +28,12 @@ import {
   isTargetedRoleType,
   postingFromRow,
   reevaluateStoredJobs,
+  refreshRecommendationRelevance,
   type SourceEvaluation,
 } from "@/lib/job-evaluation";
 import { normalizeEmployerKey } from "@/lib/job-identity";
 import { countLocationAreas, inLocationArea, type LocationArea, type LocationAreaCounts } from "@/lib/location-area";
+import { listWorkdayCooldowns } from "@/lib/workday-lane";
 import { countRoleKinds, inRoleKind, type RoleKind, type RoleKindCounts } from "@/lib/role-kind";
 import { inEmployerSize, largeEmployerKeys, type EmployerSize, type EmployerSizeCounts } from "@/lib/employer-size";
 import { postedWithin } from "@/lib/posting-dates";
@@ -162,6 +164,7 @@ type RecommendationRow = {
   canonical_verification_state?: string | null;
   canonical_locations_json?: string | null;
   canonical_employer_key?: string | null;
+  canonical_title_key?: string | null;
   role_type?: string | null;
   first_seen_at?: number | null;
   posted_at?: string | null;
@@ -234,7 +237,11 @@ type StoredEvaluationColumns = {
  * `workdayLimit` caps Workday boards before `limit` is applied, so the boards
  * it leaves out do not use up slots that other due boards could have.
  */
-export function listDueSupportedCompanies(now = Date.now(), limit = 50, { workdayLimit = Infinity } = {}) {
+export function listDueSupportedCompanies(
+  now = Date.now(),
+  limit = 50,
+  { workdayLimit = Infinity, skip }: { workdayLimit?: number; skip?: (company: MonitoredCompany) => boolean } = {}
+) {
   const streaks = listFailureStreaks();
   let workday = 0;
   return listActiveSupportedCompanies(1000)
@@ -242,11 +249,17 @@ export function listDueSupportedCompanies(now = Date.now(), limit = 50, { workda
     .filter(({ dueAt }) => dueAt <= now)
     .sort((a, b) => a.dueAt - b.dueAt)
     .map(({ company }) => company)
+    .filter((company) => !skip?.(company))
     .filter((company) => company.atsType !== "workday" || ++workday <= workdayLimit)
     .slice(0, boundedLimit(limit, 250));
 }
 
-export type FailureStreak = { failures: number; lastAttemptAt: number };
+export type FailureStreak = {
+  failures: number;
+  lastAttemptAt: number;
+  /** When the board was last refused by a rate limit, if it was since its last success. */
+  rateLimitedAt?: number;
+};
 
 /** Longest wait between retries of a board that keeps failing. */
 export const MAX_FAILURE_BACKOFF_MS = 3 * 86_400_000;
@@ -255,34 +268,43 @@ export const MAX_FAILURE_BACKOFF_MS = 3 * 86_400_000;
  * A failed sync does not move `lastCheckedAt`, so a board that keeps failing
  * would be retried on every run. Each further failure doubles the wait from
  * the last attempt, up to MAX_FAILURE_BACKOFF_MS; one success resets it.
+ * A rate limit is not the board's failure and adds no wait: it only moves the
+ * board behind others that are due, so each gets its turn when it lifts.
  */
 export function getNextDueAt(company: MonitoredCompany, streak?: FailureStreak) {
-  // Workday boards share one rate limit (see workday-lane), and their
-  // postings change slowly: read them a few times a day, not every two hours.
+  // Workday boards share rate limits (see workday-lane), and their postings
+  // change slowly: read them a few times a day, not every two hours.
   const hours =
     company.atsType === "workday"
       ? company.priority <= 1 ? 6 : company.priority === 2 ? 12 : 24
       : company.priority <= 1 ? 2 : company.priority === 2 ? 6 : 12;
   const interval = hours * 60 * 60 * 1000;
-  const scheduled = (company.lastCheckedAt ?? 0) + interval;
+  const scheduled = Math.max((company.lastCheckedAt ?? 0) + interval, streak?.rateLimitedAt ?? 0);
   if (!streak?.failures) return scheduled;
   const backoff = Math.min(interval * 2 ** Math.min(streak.failures - 1, 10), MAX_FAILURE_BACKOFF_MS);
   return Math.max(scheduled, streak.lastAttemptAt + backoff);
 }
 
-/** Failed or anomalous runs since each company's last success. */
+/** Failed, anomalous and rate-limited runs since each company's last success. */
 export function listFailureStreaks(database: Database.Database = getDb()) {
   const rows = database
     .prepare(
-      `SELECT r.company_id AS id, COUNT(*) AS failures, MAX(r.started_at) AS last_attempt_at
+      `SELECT r.company_id AS id, SUM(r.status <> 'rate_limited') AS failures,
+              MAX(CASE WHEN r.status <> 'rate_limited' THEN r.started_at END) AS last_attempt_at,
+              MAX(CASE WHEN r.status = 'rate_limited' THEN r.started_at END) AS rate_limited_at
        FROM sync_runs r
-       WHERE r.company_id IS NOT NULL AND r.status IN ('failed','anomaly')
+       WHERE r.company_id IS NOT NULL AND r.status IN ('failed','anomaly','rate_limited')
          AND r.started_at > COALESCE(
            (SELECT MAX(s.started_at) FROM sync_runs s WHERE s.company_id = r.company_id AND s.status = 'success'), 0)
        GROUP BY r.company_id`
     )
-    .all() as Array<{ id: number; failures: number; last_attempt_at: number }>;
-  return new Map<number, FailureStreak>(rows.map((row) => [row.id, { failures: row.failures, lastAttemptAt: row.last_attempt_at }]));
+    .all() as Array<{ id: number; failures: number; last_attempt_at: number | null; rate_limited_at: number | null }>;
+  return new Map<number, FailureStreak>(
+    rows.map((row) => [
+      row.id,
+      { failures: row.failures, lastAttemptAt: row.last_attempt_at ?? 0, rateLimitedAt: row.rate_limited_at ?? undefined },
+    ])
+  );
 }
 
 export function upsertCompany(input: UpsertCompanyInput) {
@@ -679,6 +701,7 @@ const RECOMMENDATION_SELECT = `
          c.verification_state AS canonical_verification_state,
          c.locations_json AS canonical_locations_json,
          c.employer_key AS canonical_employer_key,
+         c.title_key AS canonical_title_key,
          COALESCE(c.role_type, j.role_type) AS role_type,
          j.first_seen_at, j.source_updated_at,
          COALESCE(c.source_posted_at, j.source_posted_at) AS posted_at
@@ -699,6 +722,8 @@ type RecommendationFilters = {
   employerKeys?: ReadonlySet<string>;
   /** "smaller" hides the largest employers (see employer-size). */
   employerSize?: EmployerSize;
+  /** Active matches only: one entry per employer and title, the rest under `openings`. */
+  groupRepeats?: boolean;
   now?: number;
 };
 
@@ -775,12 +800,24 @@ export function listActiveRecommendations(
     .all(RECOMMENDATION_SCORE_THRESHOLD, ...(window ? [window.after, window.through] : [])) as RecommendationRow[];
   if (!rows.length) return [];
   const preferences = loadTriagePreferences(database);
-  const contacts = new Map(
+  const people = new Map<string, string[]>();
+  for (const row of database
+    .prepare("SELECT employer_key, name FROM contacts WHERE archived_at IS NULL AND name IS NOT NULL AND name <> '' ORDER BY id")
+    .all() as Array<{ employer_key: string; name: string }>) {
+    people.set(row.employer_key, [...(people.get(row.employer_key) ?? []), row.name]);
+  }
+  const inMail = new Map(
     (
       database
-        .prepare("SELECT employer_key, COUNT(*) AS n FROM contacts WHERE archived_at IS NULL GROUP BY employer_key")
-        .all() as Array<{ employer_key: string; n: number }>
-    ).map((row) => [row.employer_key, row.n])
+        .prepare(
+          `SELECT id, canonical_job_id, applied_at, rejected_at FROM mail_application_suggestions
+           WHERE status = 'pending' AND canonical_job_id IS NOT NULL`
+        )
+        .all() as Array<{ id: number; canonical_job_id: number; applied_at: number | null; rejected_at: number | null }>
+    ).map((row) => [
+      row.canonical_job_id,
+      { suggestionId: row.id, appliedAt: row.applied_at ?? undefined, rejectedAt: row.rejected_at ?? undefined },
+    ])
   );
   const ranked = rows
     .filter(
@@ -803,19 +840,54 @@ export function listActiveRecommendations(
           eligibilityStatus: row.canonical_eligibility_status,
           postedAt: row.posted_at,
           firstSeenAt: row.first_seen_at,
+          people: people.get(row.canonical_employer_key ?? ""),
+          appliedInMail: inMail.has(row.canonical_job_id ?? 0),
         },
         preferences,
         now
       ),
     }))
     .sort((a, b) => b.rank.rank - a.rank.rank || b.row.last_recommended_at - a.row.last_recommended_at || b.row.id - a.row.id);
-  return (options.limit === undefined ? ranked : ranked.slice(0, options.limit))
-    .map(({ row, rank }) => ({
-      ...mapRecommendationRow(row),
-      rank: rank.rank,
-      rankNotes: rank.notes,
-      contactCount: contacts.get(row.canonical_employer_key ?? "") ?? 0,
-    }));
+  // Grouped before the limit, so repeats of one role do not use up the page.
+  const groups = options.groupRepeats ? groupRepeats(ranked) : ranked.map((entry) => ({ ...entry, repeats: [] }));
+  return (options.limit === undefined ? groups : groups.slice(0, options.limit)).map(({ row, rank, repeats }) => ({
+    ...mapRecommendationRow(row),
+    rank: rank.rank,
+    rankNotes: rank.notes,
+    people: people.get(row.canonical_employer_key ?? ""),
+    appliedInMail: inMail.get(row.canonical_job_id ?? 0),
+    openings: repeats.length
+      ? repeats.map((repeat) => ({
+          monitoredJobId: repeat.monitored_job_id,
+          canonicalJobId: repeat.canonical_job_id!,
+          location: repeat.location,
+          url: repeat.url,
+          postedAt: repeat.posted_at ?? undefined,
+        }))
+      : undefined,
+  }));
+}
+
+/** Folds an employer's openings with the same title into the best-ranked one. */
+function groupRepeats<T extends { row: RecommendationRow }>(ranked: T[]) {
+  const groups: Array<T & { repeats: RecommendationRow[] }> = [];
+  const byRole = new Map<string, T & { repeats: RecommendationRow[] }>();
+  for (const entry of ranked) {
+    const { canonical_job_id, canonical_employer_key, canonical_title_key, role_type } = entry.row;
+    const key =
+      canonical_job_id && canonical_employer_key && canonical_title_key
+        ? JSON.stringify([canonical_employer_key, canonical_title_key, role_type])
+        : null;
+    const lead = key ? byRole.get(key) : undefined;
+    if (lead) {
+      lead.repeats.push(entry.row);
+      continue;
+    }
+    const group = { ...entry, repeats: [] };
+    groups.push(group);
+    if (key) byRole.set(key, group);
+  }
+  return groups;
 }
 
 export type BulkDismissFilter = {
@@ -823,11 +895,14 @@ export type BulkDismissFilter = {
   olderThanDays?: number;
   /** Every active match at this employer (canonical employer name). */
   employer?: string;
+  /** Exactly these roles, by source job id. */
+  monitoredJobIds?: number[];
 };
 
 /** Roles a bulk dismissal would cover: one per canonical job. */
 function bulkDismissTargets(database: Database.Database, filter: BulkDismissFilter, now: number) {
-  if (filter.olderThanDays === undefined && !filter.employer) throw new Error("Choose what to dismiss");
+  if (filter.olderThanDays === undefined && !filter.employer && !filter.monitoredJobIds?.length) throw new Error("Choose what to dismiss");
+  const only = filter.monitoredJobIds ? new Set(filter.monitoredJobIds) : null;
   const rows = database
     .prepare(
       `SELECT r.monitored_job_id, r.canonical_job_id, c.employer AS employer, j.first_seen_at,
@@ -846,6 +921,7 @@ function bulkDismissTargets(database: Database.Database, filter: BulkDismissFilt
   }>;
   const seen = new Set<number>();
   return rows.filter((row) => {
+    if (only && !only.has(row.monitored_job_id)) return false;
     if (filter.employer && row.employer !== filter.employer) return false;
     if (
       filter.olderThanDays !== undefined &&
@@ -870,7 +946,7 @@ export function bulkDismiss(filter: BulkDismissFilter, now = Date.now()) {
   const run = database.transaction(() => {
     const targets = bulkDismissTargets(database, filter, now);
     // Clearing out one employer is a statement about the employer.
-    const dismissReason = filter.employer && filter.olderThanDays === undefined ? ("company" as const) : undefined;
+    const dismissReason = filter.employer && filter.olderThanDays === undefined && !filter.monitoredJobIds ? ("company" as const) : undefined;
     for (const target of targets) setJobStatus(target.monitored_job_id, "dismissed", { dismissReason });
     return targets.map((target) => target.monitored_job_id);
   });
@@ -1305,55 +1381,6 @@ export function rescoreStoredJobs(limit?: number) {
   return transaction();
 }
 
-/**
- * Re-applies relevance (score, targeting, eligibility) to recommendations.
- * This never closes anything: closure is a separate availability signal.
- */
-export function refreshRecommendationRelevance(
-  database: Database.Database,
-  canonicalJobIds: number[],
-  profile: CandidateProfile,
-  now: number
-) {
-  let staled = 0;
-  let reactivated = 0;
-  const select = database.prepare(
-    `SELECT r.id, r.status, r.score, j.excluded_reason, j.role_type, c.eligibility_status, c.availability
-     FROM job_recommendations r
-     INNER JOIN monitored_jobs j ON j.id = r.monitored_job_id
-     INNER JOIN canonical_jobs c ON c.id = r.canonical_job_id
-     WHERE r.canonical_job_id = ?`
-  );
-  const update = database.prepare("UPDATE job_recommendations SET status = ?, updated_at = ? WHERE id = ?");
-  for (const canonicalJobId of canonicalJobIds) {
-    const rec = select.get(canonicalJobId) as
-      | {
-          id: number;
-          status: string;
-          score: number;
-          excluded_reason: string | null;
-          role_type: string | null;
-          eligibility_status: string;
-          availability: string;
-        }
-      | undefined;
-    if (!rec) continue;
-    const qualifies =
-      !rec.excluded_reason &&
-      rec.score >= RECOMMENDATION_SCORE_THRESHOLD &&
-      rec.eligibility_status !== "ineligible" &&
-      isTargetedRoleType(rec.role_type, profile);
-    if (rec.status === "active" && !qualifies) {
-      update.run("stale", now, rec.id);
-      staled += 1;
-    } else if (rec.status === "stale" && qualifies && rec.availability !== "closed") {
-      update.run("active", now, rec.id);
-      reactivated += 1;
-    }
-  }
-  return { staled, reactivated };
-}
-
 /** Saves a new profile version and re-evaluates eligibility everywhere. */
 export function updateCandidateProfile(input: Partial<CandidateProfile>) {
   const database = getDb();
@@ -1719,11 +1746,13 @@ export function getSyncHealth(): SyncHealthSummary {
       healthyCompanies: companyHealth.filter((item) => item.lastStatus === "success" && item.nextDueAt > now).length,
       staleCompanies: companyHealth.filter((item) => item.nextDueAt <= now).length,
       failingCompanies: companyHealth.filter((item) => item.consecutiveFailures > 0).length,
+      rateLimitedCompanies: companyHealth.filter((item) => item.lastStatus === "rate_limited").length,
       customCompanies: companyHealth.filter((item) => item.atsType === "custom").length,
       jobsLast24Hours,
     },
     recentRuns: recentRuns.map(mapSyncRunRow),
     companies: companyHealth,
+    workdayPauses: listWorkdayCooldowns(now),
   };
 }
 
